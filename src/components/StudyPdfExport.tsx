@@ -50,7 +50,7 @@ export function PdfPreviewShell({ onClose, count, total, notes, controls, childr
         <form method="dialog"><button type="submit">Close PDF preview</button></form>
       </header>
       <p>Choose what to include, then select <strong>Save as PDF</strong> in your browser’s print dialog. No model calls or uploads are made.</p>
-      <p>{notes}</p>
+      <p>{notes} Story scenes and their illustrations are not included in PDFs.</p>
       <fieldset disabled={printing}>
         <legend>Chapters and inline illustrations</legend>
         {controls}
@@ -152,7 +152,7 @@ function PdfPreview({ explanation, source, context, images, onClose, onlyChapter
             <label><input type="checkbox" checked={selected.has(id)} onChange={() => setSelected(togglePdfSelection(selected, id))} />{title}</label>
             {chapterImage && <label className="study-pdf-image-option"><input type="checkbox" disabled={!selected.has(id)}
               checked={selected.has(id) && !excludedImages.has(id)} onChange={() => setExcludedImages(togglePdfSelection(excludedImages, id))} />{title} illustration</label>}
-            {!chapterImage && <small className="study-pdf-no-image">No inline illustration</small>}
+            {!chapterImage && <small className="study-pdf-no-image">No inline illustration available for this chapter’s PDF export.</small>}
           </div>;
         })}
         {images.overview && <label><input type="checkbox" checked={!excludedImages.has("whole")}

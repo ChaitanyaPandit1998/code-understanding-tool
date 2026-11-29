@@ -203,6 +203,10 @@ test("saves accepted scene images separately and resumes without generating them
   await expect(fictionalImage).toHaveAccessibleName("A drawing of the fictional clerk.");
   await expect(diagram).toHaveAccessibleName("A factual limit schematic.");
   await expect(candidate).toHaveCount(0);
+  await (await openStudyActions(page)).getByRole("button", { name: "PDF preview", exact: true }).click();
+  const pdf = page.getByRole("dialog", { name: "PDF preview" });
+  await expect(pdf.getByText("Story scenes and their illustrations are not included in PDFs.")).toBeVisible();
+  await expect(pdf.getByRole("article", { name: "Selected PDF content" }).getByRole("img")).toHaveCount(0);
   expect(stories).toBe(1);
   expect(renders).toHaveLength(3);
 });

@@ -3,6 +3,14 @@
 Track meaningful changes, validation, limitations, and the next action here. Add a
 dated entry for future work; never record secrets or private source material.
 
+## 2026-11-29 - Clarify Story exclusions in PDF previews
+
+- Source, chapter, and PR previews explain that Story scenes and scene
+  illustrations are omitted. Empty image notices now describe PDF
+  availability rather than implying the app has no illustrations.
+- Added browser coverage using resumed studies with accepted scene images.
+  This is a copy change only; PDF contents are unchanged.
+
 ## 2026-11-29 - Keep Story work when a PR review passes
 
 - A review-only status or note update keeps the selected chapter, Story,

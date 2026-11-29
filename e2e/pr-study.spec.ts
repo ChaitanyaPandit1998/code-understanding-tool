@@ -136,6 +136,10 @@ test("resumes a cached PR chapter variant with its story and illustration", asyn
   await page.getByRole("button", { name: "Next chapter", exact: true }).click();
   await expect(storyButton).toHaveAttribute("aria-pressed", "true");
   await expect(image).toHaveAccessibleName("Chapter illustration.");
+  await page.getByRole("button", { name: "PR study PDF preview", exact: true }).click();
+  const pdf = page.getByRole("dialog", { name: "PDF preview" });
+  await expect(pdf.getByText("Story scenes and their illustrations are not included in PDFs.")).toBeVisible();
+  await expect(pdf.getByRole("article", { name: "Selected PDF content" }).getByRole("img")).toHaveCount(0);
   expect(state.generations).toHaveLength(1);
   expect(state.stories).toBe(1);
   expect(state.visualRequests).toBe(3);

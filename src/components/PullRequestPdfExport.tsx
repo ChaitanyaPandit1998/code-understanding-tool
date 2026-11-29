@@ -41,7 +41,7 @@ function PrPdfPreview({ plan, chapters, onClose }: { plan: PullRequestPlan; chap
           {!result ? <small className="study-pdf-no-image">No completed result for the selected settings</small> :
             hasImages ? <label className="study-pdf-image-option"><input type="checkbox" disabled={!selected.has(id)}
               checked={selected.has(id) && !excludedImages.has(id)} onChange={() => setExcludedImages(togglePdfSelection(excludedImages, id))} />{title} illustrations</label> :
-              <small className="study-pdf-no-image">No inline illustrations</small>}
+              <small className="study-pdf-no-image">No inline illustrations available for this chapter’s PDF export.</small>}
         </div>;
       })}
       <label><input type="checkbox" checked={includeSource} onChange={(event) => setIncludeSource(event.target.checked)} />Include source appendices for selected chapters</label>
