@@ -45,6 +45,32 @@ const explanation = {
 };
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=", "base64");
 
+test("switches diagram layouts across viewport sizes without observer loops", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => { if (error.message.includes("ResizeObserver loop")) errors.push(error.message); });
+  await page.addInitScript(() => {
+    window.addEventListener("error", (event) => {
+      if (event.message.includes("ResizeObserver loop")) console.error(event.message);
+    });
+  });
+  page.on("console", (message) => { if (message.text().includes("ResizeObserver loop")) errors.push(message.text()); });
+  await page.route("**/api/explain", (route) => route.fulfill({ json: explanation }));
+  await page.route("**/api/document-export", (route) => route.fulfill({ json: { available: false } }));
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Code input", exact: true }).fill("check();");
+  await page.getByRole("button", { name: "Help me understand", exact: false }).click();
+  await openMapsChapter(page);
+  const canvas = page.locator(".flow-canvas");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(canvas).toHaveClass(/compact-layout/);
+  await page.getByRole("tab", { name: "Second view", exact: true }).click();
+  await expect(canvas).toHaveClass(/compact-layout/);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(canvas).not.toHaveClass(/compact-layout/);
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(errors).toEqual([]);
+});
+
 test("renders only the selected existing view on demand, previews/downloads PNG and cancels work", async ({ page }, testInfo) => {
   const requests: Record<string, unknown>[] = [];
   let modelCalls = 0, capabilityCalls = 0;

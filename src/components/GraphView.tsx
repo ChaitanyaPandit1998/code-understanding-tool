@@ -13,6 +13,7 @@ export function GraphView({ visual, theme, lineCount, source, onSelectRange, inc
   const flowCanvas = useRef<HTMLDivElement>(null);
   const flowInstance = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
   const fitFrame = useRef<number | null>(null);
+  const hasNodes = visual.nodes.length > 0;
   const layout = useMemo(() => createGraphLayout(visual, theme, compactLayout, incompleteItems), [visual, theme, compactLayout, incompleteItems]);
   const compactCanvasHeight = compactLayout
     ? Math.max(410, ...layout.nodes.map((node) => node.position.y + 170))
@@ -25,6 +26,7 @@ export function GraphView({ visual, theme, lineCount, source, onSelectRange, inc
   const fitGraph = useCallback(() => {
     if (fitFrame.current !== null) cancelAnimationFrame(fitFrame.current);
     fitFrame.current = requestAnimationFrame(() => {
+      fitFrame.current = null;
       const instance = flowInstance.current;
       if (!instance) return;
       void instance.fitView({ padding: 0.2, minZoom: 0.12, maxZoom: 1.5, duration: 0 }).then(() => {
@@ -36,12 +38,22 @@ export function GraphView({ visual, theme, lineCount, source, onSelectRange, inc
 
   useEffect(() => {
     const canvas = flowCanvas.current;
-    if (!canvas || visual.nodes.length === 0) return;
+    if (!canvas || !hasNodes) return;
 
-    const observer = new ResizeObserver(([entry]) => {
-      const isNarrow = entry.contentRect.width < 640;
-      setCompactLayout((current) => current === isNarrow ? current : isNarrow);
-      fitGraph();
+    let resizeFrame: number | null = null;
+    let lastWidth = 0;
+    const observer = new ResizeObserver(() => {
+      if (resizeFrame !== null) return;
+      // Changing the canvas layout during observer delivery can resize the observed canvas again.
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = null;
+        const width = canvas.clientWidth;
+        if (width === lastWidth) return;
+        lastWidth = width;
+        if (!width) return;
+        setCompactLayout(width < 640);
+        fitGraph();
+      });
     });
     observer.observe(canvas);
     let printFitTimer = 0;
@@ -54,12 +66,18 @@ export function GraphView({ visual, theme, lineCount, source, onSelectRange, inc
 
     return () => {
       observer.disconnect();
+      if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       window.clearTimeout(printFitTimer);
       window.removeEventListener("beforeprint", refitForPrint);
       window.removeEventListener("afterprint", refitForPrint);
-      if (fitFrame.current !== null) cancelAnimationFrame(fitFrame.current);
+      if (fitFrame.current !== null) {
+        cancelAnimationFrame(fitFrame.current);
+        fitFrame.current = null;
+      }
     };
-  }, [fitGraph, layout.nodes]);
+  }, [fitGraph, hasNodes]);
+
+  useEffect(() => { if (hasNodes) fitGraph(); }, [fitGraph, hasNodes, layout.nodes]);
 
   return <section className="graph-panel" role="region" aria-label={`${visual.kind === "control_flow" ? "Interactive control flow diagram" : "Interactive concept map"}: ${visual.title}`}>
     {visual.nodes.length > 0 ? <div className={`flow-canvas ${theme === "dark" ? "theme-dark" : ""} ${compactLayout ? "compact-layout" : ""}`} ref={flowCanvas} style={compactCanvasHeight ? { height: `${compactCanvasHeight}px` } : undefined}>

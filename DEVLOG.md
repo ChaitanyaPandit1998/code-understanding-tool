@@ -3,6 +3,15 @@
 Track meaningful changes, validation, limitations, and the next action here. Add a
 dated entry for future work; never record secrets or private source material.
 
+## 2026-11-29 - Stabilize diagram resizing
+
+- Defer graph layout updates until the next animation frame and ignore
+  unchanged widths. Refit when the node layout changes without restarting
+  the observer. Compact and wide layouts remain responsive.
+- The new viewport and diagram-switch regression reproduced the Chromium
+  observer warning on desktop and mobile before the fix. All 24 repeated
+  diagram checks passed after it, with no observer warning.
+
 ## 2026-11-29 - Clarify Story exclusions in PDF previews
 
 - Source, chapter, and PR previews explain that Story scenes and scene
