@@ -7,7 +7,9 @@ export type PlannedFile = {
   page?: number;
 };
 
-export type PullRequestChapter = { id: string; title: string; files: string[]; sourceText: string };
+export type PatchLineRun = { start: number; count: number; base?: number; head?: number };
+export type PatchSource = { path: string; basePath?: string; runs: PatchLineRun[] };
+export type PullRequestChapter = { id: string; title: string; files: string[]; sourceText: string; patchSources?: PatchSource[] };
 
 export type PullRequestEvidence = {
   chapter: PullRequestChapter;
@@ -23,6 +25,7 @@ export type PullRequestPlan = {
   url: string;
   headSha: string;
   baseSha?: string;
+  headRepository?: string;
   totalFiles: number | null;
   filesComplete: boolean;
   files: PlannedFile[];

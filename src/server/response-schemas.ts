@@ -89,6 +89,13 @@ export const textExplanationSchema = {
   properties: Object.fromEntries(textFields.map(key => [key, explanationSchema.properties[key]])),
 };
 
+export const explanationDiagramsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["visuals", "visual_note"],
+  properties: { visuals: explanationSchema.properties.visuals, visual_note: explanationSchema.properties.visual_note },
+};
+
 export const explanationReviewSchema = {
   type: "object",
   additionalProperties: false,

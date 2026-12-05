@@ -573,6 +573,37 @@ describe("local explanation API integration", () => {
     }
   });
 
+  it("rejects invalid diagram citations and retries with a diagram-only result", async () => {
+    const citedDraft = { ...explanation, walkthrough: [{
+      heading: "Check the limit", explanation: "Reject at the limit.", source_ranges: [{ start_line: 1, end_line: 1 }],
+    }] };
+    const diagram = (end_line: number) => ({
+      visuals: [{ title: "Retry limit", kind: "control_flow", nodes: [{
+        id: "check", label: "Check limit", description: "Reject at the limit.", source_ranges: [{ start_line: 1, end_line }],
+      }], edges: [] }], visual_note: "",
+    });
+    const runner = vi.fn<CodexRunner>()
+      .mockResolvedValueOnce(citedDraft)
+      .mockResolvedValueOnce(diagram(2))
+      .mockImplementationOnce(async (prompt, schemaPath) => {
+        expect(prompt).toContain("Reject at the limit.");
+        expect(prompt).toContain("1 | return attempt < limit;");
+        expect(JSON.parse(await readFile(schemaPath, "utf8")).required).toEqual(["visuals", "visual_note"]);
+        return { ...diagram(1), summary: "Do not replace the existing prose." };
+      });
+    const request = createApiHarness(runner);
+    const input = { source_text: "return attempt < limit;", material_kind: "docs" };
+    const draft = await request("/api/explain", { ...input, review_mode: "draft", visual_preference: "no" });
+    expect(draft.json()).toMatchObject({ summary: citedDraft.summary, walkthrough: citedDraft.walkthrough, quality_review_status: "unreviewed" });
+    const render = { ...input, review_mode: "diagrams", draft: draft.json() };
+    expect((await request("/api/explain", { ...render, draft: undefined })).status).toBe(400);
+    expect((await request("/api/explain", render)).status).toBe(500);
+    const retry = await request("/api/explain", render);
+    expect(retry.status).toBe(200);
+    expect(retry.json()).toEqual(diagram(1));
+    expect(runner).toHaveBeenCalledTimes(3);
+  });
+
   it("returns an unreviewed draft in one call and reviews that exact draft on request", async () => {
     const runner = vi.fn<CodexRunner>()
       .mockResolvedValueOnce(explanation)
@@ -664,8 +695,12 @@ describe("local explanation API integration", () => {
   });
 
   it("shows the reviewer finding when an automatic repair fails", async () => {
+    const finding = "The summary omits why the retry stops after the final attempt. " +
+      "The trace follows the first branch and describes which values are passed to the worker before the response arrives. " +
+      "That detail is useful, but it does not distinguish the handling of the last failure from the earlier attempts. " +
+      "Explain why the last failure returns an error without scheduling another retry.";
     const runner = vi.fn<CodexRunner>(async (prompt) => {
-      if (String(prompt).includes("You are the second-pass quality reviewer")) return reviseReview;
+      if (String(prompt).includes("You are the second-pass quality reviewer")) return { ...reviseReview, findings: [finding] };
       if (String(prompt).includes("Revise the draft explanation")) throw new Error("simulated repair failure");
       return explanation;
     });
@@ -675,7 +710,7 @@ describe("local explanation API integration", () => {
 
     expect(response.status).toBe(200);
     expect(result.quality_review_status).toBe("incomplete");
-    expect(result.quality_review_note).toContain("The summary omits why the retry stops after the final attempt.");
+    expect(result.quality_review_note).toContain(finding);
     expect(result.quality_review_note).toContain("this draft has not been revised");
   });
 

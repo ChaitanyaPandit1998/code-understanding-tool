@@ -3,7 +3,9 @@ import { loadPullRequestPlan } from "./pull-request-plan";
 import { fileTheme } from "../domain/pull-request-plan";
 
 const url = "https://github.com/acme/demo/pull/7";
-const file = (name: string, patch = "@@ -1 +1 @@\n-old\n+new") => ({ filename: name, status: "modified", additions: 1, deletions: 1, patch });
+const file = (name: string, patch = "@@ -1 +1 @@\n-old\n+new", previous_filename?: string) => ({
+  filename: name, status: previous_filename ? "renamed" : "modified", additions: 1, deletions: 1, patch, previous_filename,
+});
 function fixture(files: ReturnType<typeof file>[], reportedCount = files.length) {
   return vi.fn(async (input: string | URL) => {
     const path = String(input);
@@ -42,6 +44,19 @@ describe("coverage-aware PR planning", () => {
     expect(plan.files[0].coverage).toBe("unavailable");
     expect(plan.chapters).toHaveLength(1);
     expect(plan.warnings.join(" ")).toContain("patch unavailable");
+  });
+
+  it("maps grouped patches to their exact final chapter rows", async () => {
+    const plan = await loadPullRequestPlan(url, fixture([
+      file("src/a.ts", "@@ -2 +8 @@\n-oldA\n+newA"),
+      file("src/b.ts", "@@ -30 +40 @@\n-oldB\n+newB", "src/old b.ts"),
+    ]));
+    const chapter = plan.chapters[1];
+    const lines = chapter.sourceText.split("\n");
+    expect(chapter.patchSources?.map(({ path, basePath, runs }) => ({ path, basePath, added: lines[runs[1].start - 1], head: runs[1].head }))).toEqual([
+      { path: "src/a.ts", basePath: "src/a.ts", added: "+newA", head: 8 },
+      { path: "src/b.ts", basePath: "src/old b.ts", added: "+newB", head: 40 },
+    ]);
   });
 
   it("marks per-file excerpts and evidence-budget omissions explicitly", async () => {

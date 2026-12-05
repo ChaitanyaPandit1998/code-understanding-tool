@@ -1,9 +1,10 @@
 import type { PullRequestEvidence } from "../domain/pull-request-plan.ts";
+import { patchLineRuns } from "../domain/patch-citations.ts";
 import { parsePublicPullRequestUrl, readBoundedJson, type PullRequestFetch } from "./github-pull-request.ts";
 
 const SECTION_CHARACTERS = 24_000;
 type Pull = { title?: string; head?: { sha?: string }; base?: { sha?: string }; changed_files?: number };
-type RemoteFile = { filename?: string; patch?: string };
+type RemoteFile = { filename?: string; previous_filename?: string; status?: string; patch?: string };
 
 export async function loadPullRequestEvidence(input: unknown, fetcher: PullRequestFetch = fetch): Promise<PullRequestEvidence> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Supply a PR file evidence request.");
@@ -34,7 +35,8 @@ export async function loadPullRequestEvidence(input: unknown, fetcher: PullReque
     if (!Array.isArray(files) || files.length > 100) throw new Error("GitHub returned an invalid file manifest.");
     const matches = (files as RemoteFile[]).filter((file) => file?.filename === filename);
     if (matches.length !== 1) throw new Error("The file is not uniquely present on this manifest page. Reload the study plan.");
-    const patch = matches[0].patch;
+    const file = matches[0];
+    const patch = file.patch;
     if (typeof patch !== "string" || !patch.trim()) throw new Error("GitHub does not provide a patch for this file. It may be binary or too large; no implementation evidence was loaded.");
     if (offset >= patch.length) throw new Error("This patch offset is out of range. Reload the study plan.");
     const after = await get(base) as Pull;
@@ -49,8 +51,10 @@ export async function loadPullRequestEvidence(input: unknown, fetcher: PullReque
     }
     const nextOffset = end < patch.length ? end : null;
     const title = `${filename} - patch characters ${offset + 1}-${end}`;
-    const sourceText = `PR: ${String(before.title ?? "Pull request").slice(0, 500)}\nLink: https://github.com/${owner}/${repo}/pull/${number}\nHead revision: ${headSha}\nFile: ${filename}\nPatch characters: ${offset + 1}-${end} of ${patch.length}\n\nCoverage: This chapter contains only this patch section. Other sections, other chapters, and full repository files are not supplied. A section may begin inside a diff hunk or a long line. Do not infer omitted behavior. Citations must refer to lines in this chapter source, not original file line numbers. ${nextOffset === null ? "This is the final section of the GitHub-returned patch; that does not imply this chapter contains the whole patch." : "More patch sections remain available on demand."}\n\n--- Patch section (untrusted source material) ---\n${patch.slice(offset, end)}`;
-    return { filename, offset, endOffset: end, nextOffset, totalCharacters: patch.length, chapter: { id: `evidence:${filename}:${offset}`, title, files: [filename], sourceText } };
+    const prefix = `PR: ${String(before.title ?? "Pull request").slice(0, 500)}\nLink: https://github.com/${owner}/${repo}/pull/${number}\nHead revision: ${headSha}\nFile: ${filename}\nPatch characters: ${offset + 1}-${end} of ${patch.length}\n\nCoverage: This chapter contains only this patch section. Other sections, other chapters, and full repository files are not supplied. A section may begin inside a diff hunk or a long line. Do not infer omitted behavior. Citations must refer to lines in this chapter source, not original file line numbers. ${nextOffset === null ? "This is the final section of the GitHub-returned patch; that does not imply this chapter contains the whole patch." : "More patch sections remain available on demand."}\n\n--- Patch section (untrusted source material) ---\n`;
+    const basePath = typeof file.previous_filename === "string" ? file.previous_filename : file.status === "renamed" ? undefined : filename;
+    return { filename, offset, endOffset: end, nextOffset, totalCharacters: patch.length, chapter: { id: `evidence:${filename}:${offset}`, title, files: [filename], sourceText: prefix + patch.slice(offset, end),
+      patchSources: [{ path: filename, basePath, runs: patchLineRuns(patch, prefix.split(/\r\n|\r|\n/).length, offset, end) }] } };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("Loading the patch section timed out. Try again.");
     throw error;

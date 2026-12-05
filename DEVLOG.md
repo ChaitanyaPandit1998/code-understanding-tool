@@ -3,6 +3,38 @@
 Track meaningful changes, validation, limitations, and the next action here. Add a
 dated entry for future work; never record secrets or private source material.
 
+## 2026-12-05 - Decouple PR diagrams and simplify illustrated Story scenes
+
+- PR chapters publish cited text before requesting optional diagrams. A failed
+  or cancelled diagram does not remove the text. Retrying requests only the
+  diagrams and keeps the reader on the current explanation step.
+- Story scenes group the narrative, accepted illustration, and cited mapping.
+  Use columns when the reader is wide enough, otherwise stack them. Scene
+  image controls close after acceptance and can be reopened.
+- Lint, build, 371 unit/integration tests, and 49 desktop/mobile browser
+  regressions passed (one desktop-only test skipped on mobile).
+- The external FastAPI walkthrough returned 200 at the maximum and 422 above
+  it. A live diagram-only request returned two views in 22 seconds without
+  rewriting the explanation; the Story capture reused the prior VectorCraft
+  render to check layout separately from image generation.
+
+## 2026-11-30 - Keep PR evidence and review findings readable
+
+- File references above the expanded diff retain their space, with separate
+  scrolling for the code and for unusually long reference lists.
+- Review notes preserve the full validated first finding rather than cutting
+  it at 240 characters. This does not restore notes already truncated in
+  saved studies; regenerate and review again to get a fresh note.
+
+## 2026-11-30 - Readable PR citation diffs
+
+- Imported diff hunks now retain original file coordinates. Citations show
+  paths and pinned head links, including for fork PRs. Before-side lines
+  are shown without a link because their exact commit is not recorded; older
+  snapshots without metadata keep their chapter coordinates.
+- PR excerpts keep long identifiers on one line and can widen on desktop.
+  Mobile retains the citation sheet with horizontal excerpt scrolling.
+
 ## 2026-11-29 - Stabilize diagram resizing
 
 - Defer graph layout updates until the next animation frame and ignore

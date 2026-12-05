@@ -25,9 +25,12 @@ export type Explanation = {
   }[];
 };
 
-export function explanationContentKey(explanation: Explanation): string {
+export type ExplanationDiagrams = Pick<Explanation, "visuals" | "visual_note">;
+
+export function explanationContentKey(explanation: Explanation, ignoreDiagrams = false): string {
   // Review annotations can change without changing what the learner is reading.
-  return JSON.stringify({ ...explanation, quality_review_status: undefined, quality_review_note: undefined });
+  return JSON.stringify({ ...explanation, quality_review_status: undefined, quality_review_note: undefined,
+    ...(ignoreDiagrams ? { visuals: undefined, visual_note: undefined } : {}) });
 }
 
 export type Transcription = { transcription: string; uncertainties: { text: string; reason: string }[] };

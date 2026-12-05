@@ -164,11 +164,17 @@ test("saves accepted scene images separately and resumes without generating them
   await first.getByRole("button", { name: "Retry drawing plan", exact: true }).click();
   const fictionalImage = first.getByRole("figure", { name: "Story illustration: fictional analogy" }).getByRole("img");
   await expect(fictionalImage).toHaveAccessibleName("A drawing of the fictional clerk.");
+  const options = first.getByText("Scene illustration options", { exact: true });
+  await expect(first.locator("details.story-scene-options")).toHaveJSProperty("open", false);
+  await expect(first.locator(".story-scene-narrative + .story-scene-art + .chapter-story-evidence")).toContainText("What this represents");
+  await expect(first.locator(".chapter-story-evidence").getByRole("button", { name: /View source lines/ })).toBeVisible();
+  await options.click();
   await first.getByRole("button", { name: "Factual diagram", exact: true }).click();
   await generate.click();
   await render.click();
   const diagram = first.getByRole("figure", { name: "Factual diagram: generated schematic" }).getByRole("img");
   await expect(diagram).toHaveAccessibleName("A factual limit schematic.");
+  await expect(first.locator("details.story-scene-options")).toHaveJSProperty("open", false);
   await expect(fictionalImage).toBeVisible();
   await expect(scenes.nth(1).locator("figure")).toHaveCount(0);
   expect(briefs).toHaveLength(2);
@@ -187,7 +193,7 @@ test("saves accepted scene images separately and resumes without generating them
   await expect(diagram).toBeVisible();
   expect(renders).toHaveLength(2);
 
-  await first.getByText("Illustrate this scene", { exact: true }).click();
+  await options.click();
   await storyChoice.click();
   await generate.click();
   await render.click();
@@ -240,6 +246,7 @@ test("keeps a cast across chapters and save/restore without sharing it with fact
   await expect(page.getByRole("textbox", { name: "Short dark hair" })).toHaveValue("Clerk");
   await page.getByText("Illustrate this scene", { exact: true }).click();
   for (const kind of ["Story illustration", "Factual diagram"]) {
+    if (kind === "Factual diagram") await page.getByText("Scene illustration options", { exact: true }).click();
     await page.getByRole("button", { name: kind, exact: true }).click();
     await page.getByRole("button", { name: "Generate visual brief", exact: true }).click();
     await page.getByRole("button", { name: "Render image", exact: true }).click();

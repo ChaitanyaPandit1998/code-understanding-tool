@@ -13,7 +13,7 @@ import { MAX_FOLLOW_UP_HISTORY_MESSAGES, type Explanation } from "../domain/expl
 import type { GenerationPhase } from "../domain/generation-progress.ts";
 import { followUpSchema, quizSchema, transcriptionSchema } from "./response-schemas.ts";
 import { ExplanationValidationError, validateCompletedExplanation, validateFollowUp, validateQuiz, validateTranscription } from "./response-validation.ts";
-import { createReviewedExplanation, type CodexRunner } from "./explanation-service.ts";
+import { createExplanationDiagrams, createReviewedExplanation, type CodexRunner } from "./explanation-service.ts";
 import { loadPublicPullRequest, type PullRequestFetch } from "./github-pull-request.ts";
 import { loadPullRequestPlan } from "./pull-request-plan.ts";
 import { loadPullRequestEvidence } from "./pull-request-evidence.ts";
@@ -760,13 +760,14 @@ export function createLocalExplanationApi(options: { runCodex?: CodexRunner; lim
           }
           progressId = typeof payload.progress_id === "string" ? payload.progress_id : undefined;
 
-          if ((payload.review_mode !== undefined && payload.review_mode !== "draft" && payload.review_mode !== "review") ||
-              (payload.review_mode === "review") !== (payload.draft !== undefined)) {
-            sendJson(response, 400, { error: "Choose a valid review mode and supply a draft only when requesting review." });
+          const needsDraft = payload.review_mode === "review" || payload.review_mode === "diagrams";
+          if ((payload.review_mode !== undefined && payload.review_mode !== "draft" && !needsDraft) ||
+              needsDraft !== (payload.draft !== undefined)) {
+            sendJson(response, 400, { error: "Choose a valid mode and supply a draft only when requesting review or diagrams." });
             return;
           }
           let priorDraft: Explanation | undefined;
-          if (payload.review_mode === "review") {
+          if (needsDraft) {
             try {
               const { title, summary, concepts, walkthrough, assumptions, visuals, visual_note } = validateCompletedExplanation(payload.draft, payload.source_text);
               priorDraft = { title, summary, concepts, walkthrough, assumptions, visuals, visual_note };
@@ -795,6 +796,12 @@ export function createLocalExplanationApi(options: { runCodex?: CodexRunner; lim
           const modelRequest = await runModelRequest(request, response, "explain", async (signal, markPhase) => {
             if (progressId) reportProgress(progressId, "preparing");
             markPhase("preparing");
+            if (payload.review_mode === "diagrams" && priorDraft) {
+              return createExplanationDiagrams({
+                sourceText: payload.source_text as string, explanationDepth, learnerLevel, signal,
+                learnerQuestion: typeof payload.learner_question === "string" ? payload.learner_question : undefined,
+              }, { ...priorDraft, visuals: [], visual_note: "" }, executeCodex);
+            }
             const result = await createReviewedExplanation({
               sourceText: payload.source_text as string,
               materialKind,

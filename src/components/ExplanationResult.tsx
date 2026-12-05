@@ -8,7 +8,7 @@ import { ReadingTools } from "./ReadingTools";
 import { ReadingParagraphs } from "./ReadingParagraphs";
 import { mergeVisualReviewHistory } from "../domain/visual-provenance";
 import { SourceRanges } from "./SourceRanges";
-import { SourceEvidence } from "./SourceEvidence";
+import { SourceEvidence, type PatchEvidence } from "./SourceEvidence";
 import { UnderstandingCheck } from "./UnderstandingCheck";
 import { ChapterPage, ChapterReader, type ChapterReaderHandle } from "./ChapterReader";
 import type { StoryCastControl } from "./StoryCastSettings";
@@ -28,6 +28,7 @@ type Props = {
   exportContext?: ExportContext;
   allowChapterArtwork?: boolean;
   materialMode?: Mode;
+  patchEvidence?: PatchEvidence;
   storyPreferences?: StoryPreferences;
   sharedStoryCast?: StoryCastControl;
   refinementTarget?: string;
@@ -53,19 +54,20 @@ type Props = {
 export type ExplanationResultHandle = { snapshot: () => ResultReadingState; activeChapterId: () => string | undefined };
 
 export function ExplanationResult(props: Props) {
-  return <Result key={JSON.stringify([explanationContentKey(props.explanation), props.source, props.exportContext?.scope])} {...props} />;
+  return <Result key={JSON.stringify([explanationContentKey(props.explanation, props.materialMode === "pull_request"), props.source, props.exportContext?.scope])} {...props} />;
 }
 
 function Result({
   initialReading, onSaveStudy, savingStudy, ref,
   exportContext = { scope: "Original explanation only (not adapted section variants)", provenance: "Generation preferences not recorded in this export." },
   allowChapterArtwork = true,
-  materialMode = "code", storyPreferences = defaultStoryPreferences, sharedStoryCast, refinementTarget = "explanation-preferences",
+  materialMode = "code", patchEvidence, storyPreferences = defaultStoryPreferences, sharedStoryCast, refinementTarget = "explanation-preferences",
   explanation, source, theme, lineCount, isAskingFollowUp, isRegenerating = false, isReviewing = false, copyStatus, followUpQuestion,
   selectedTextForQuestion, followUpMessages, followUpError, textSelection, onCopy,
   onFollowUpQuestionChange, onAskFollowUp, onClearSelectedTextContext, onAskAboutSelectedText,
 }: Props) {
-  const [activeVisualIndex, setActiveVisualIndex] = useState(0);
+  const [selectedVisualIndex, setActiveVisualIndex] = useState(0);
+  const activeVisualIndex = Math.min(selectedVisualIndex, Math.max(0, explanation.visuals.length - 1));
   const [illustration, setIllustration] = useState(() => initialReading?.illustration);
   const [citation, setCitation] = useState<{ range: SourceRange; trigger: HTMLButtonElement }>();
   const readingAnchor = useRef<{ trigger: HTMLButtonElement; top: number; restoreFocus: boolean } | null>(null);
@@ -137,7 +139,7 @@ function Result({
             <p>{explanation.quality_review_note}</p>
           </details>
         </aside>}
-        <ChapterReader ref={reader} initialReading={initialReading?.chapter} explanation={explanation} artworkEnabled={allowChapterArtwork}
+        <ChapterReader ref={reader} initialReading={initialReading?.chapter} explanation={explanation} artworkEnabled={allowChapterArtwork} preserveOnDiagramChange={materialMode === "pull_request"}
           sharedStoryCast={sharedStoryCast}
           storyContext={{ source, mode: materialMode, preferences: storyPreferences, onSelectRange, onClearCitation: () => setCitation(undefined) }}
           refinementContext={allowChapterArtwork ? { source, mode: materialMode, theme, onSelectRange } : undefined}>
@@ -204,7 +206,7 @@ function Result({
       </section>
       <div className="result-bottom"><span>✳ Keep exploring</span><span>Ask another question above <b>↑</b></span></div>
     </section>
-      {citation && <SourceEvidence source={source} range={citation.range} isPatch={materialMode === "pull_request"} onDismiss={dismissCitation} />}
+      {citation && <SourceEvidence source={source} range={citation.range} isPatch={materialMode === "pull_request"} patchEvidence={patchEvidence} onDismiss={dismissCitation} />}
     </div>
 
     {textSelection && <div className="selection-action" role="toolbar" aria-label="Ask about selected text" style={{ top: textSelection.top, left: textSelection.left }}>

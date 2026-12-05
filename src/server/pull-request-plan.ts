@@ -1,13 +1,16 @@
 import type { PlannedFile, PullRequestChapter, PullRequestPlan } from "../domain/pull-request-plan.ts";
 import { fileTheme } from "../domain/pull-request-plan.ts";
+import { githubRepository, patchLineRuns } from "../domain/patch-citations.ts";
 import { parsePublicPullRequestUrl, readBoundedJson, type PullRequestFetch } from "./github-pull-request.ts";
 
 const MAX_FILES = 500;
 const MAX_PATCH = 24_000;
 const MAX_EVIDENCE = 600_000;
 const MAX_CHAPTER = 36_000;
-type Pull = { title?: string; body?: string; head?: { sha?: string }; base?: { sha?: string }; changed_files?: number };
-type RemoteFile = { filename?: string; status?: string; additions?: number; deletions?: number; patch?: string };
+type Revision = { sha?: string; repo?: { full_name?: string } };
+type Pull = { title?: string; body?: string; head?: Revision; base?: Revision; changed_files?: number };
+type RemoteFile = { filename?: string; previous_filename?: string; status?: string; additions?: number; deletions?: number; patch?: string };
+const breaks = (value: string) => value.split(/\r\n|\r|\n/).length - 1;
 
 export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFetch = fetch): Promise<PullRequestPlan> {
   const { owner, repo, number } = parsePublicPullRequestUrl(value);
@@ -26,7 +29,7 @@ export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFe
     const pull = (await get(base)).value as Pull;
     if (!pull || typeof pull.head?.sha !== "string") throw new Error("GitHub returned invalid PR metadata.");
     const files: PlannedFile[] = [];
-    const groups = new Map<string, { file: PlannedFile; section: string }[]>();
+    const groups = new Map<string, { file: PlannedFile; section: string; patchStart: number; patchEnd: number; patch: string; basePath?: string }[]>();
     let remaining = MAX_EVIDENCE;
     let more = false;
     for (let page = 1; page <= MAX_FILES / 100; page += 1) {
@@ -41,9 +44,11 @@ export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFe
         if (typeof remote.patch !== "string" || !remote.patch.trim()) { file.coverage = "unavailable"; continue; }
         const header = `\n--- File: ${file.path} (${file.status}; +${file.additions}/-${file.deletions}) ---\n`;
         let patch = remote.patch;
+        let patchEnd = patch.length;
         if (patch.length > MAX_PATCH) {
           const boundary = patch.lastIndexOf("\n", MAX_PATCH);
-          patch = patch.slice(0, boundary < 0 ? MAX_PATCH : boundary) + "\n[Remaining patch omitted: per-file size limit.]";
+          patchEnd = boundary < 0 ? MAX_PATCH : boundary;
+          patch = patch.slice(0, patchEnd) + "\n[Remaining patch omitted: per-file size limit.]";
           file.coverage = "partial";
         }
         const section = header + patch;
@@ -52,7 +57,8 @@ export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFe
         let theme = fileTheme(file.path).slice(0, 100);
         if (!groups.has(theme) && groups.size >= 16) theme = "Other implementation";
         const group = groups.get(theme) ?? [];
-        group.push({ file, section });
+        group.push({ file, section, patchStart: breaks(header), patchEnd, patch: remote.patch,
+          basePath: typeof remote.previous_filename === "string" ? remote.previous_filename : file.status === "renamed" ? undefined : file.path });
         groups.set(theme, group);
       }
       if (!more) break;
@@ -77,7 +83,13 @@ export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFe
       let part = 1;
       const flush = () => {
         if (!chunk.length) return;
-        evidenceChapters.push({ id: `chapter-${evidenceChapters.length + 1}`, title: `${theme} - part ${part++}`, files: chunk.map((entry) => entry.file.path), sourceText: chunk.map((entry) => entry.section).join("\n") });
+        let start = 1;
+        const patchSources = chunk.map(entry => {
+          const source = { path: entry.file.path, basePath: entry.basePath, runs: patchLineRuns(entry.patch, start + entry.patchStart, 0, entry.patchEnd) };
+          start += breaks(entry.section) + 1;
+          return source;
+        });
+        evidenceChapters.push({ id: `chapter-${evidenceChapters.length + 1}`, title: `${theme} - part ${part++}`, files: chunk.map((entry) => entry.file.path), sourceText: chunk.map((entry) => entry.section).join("\n"), patchSources });
         chunk = []; size = 0;
       };
       for (const entry of entries) {
@@ -90,8 +102,14 @@ export async function loadPullRequestPlan(value: unknown, fetcher: PullRequestFe
     const context = `PR: ${title}\nLink: ${url}\nHead revision: ${pull.head.sha}\nDescription (untrusted PR author text):\n${String(pull.body ?? "No description.").slice(0, 8_000)}\n\nCoverage limits:\n${warnings.join("\n")}\n\nShared outline:\n${evidenceChapters.map((chapter) => `${chapter.id}: ${chapter.title}`).join("\n")}`;
     const fullManifest = files.map((file) => `${file.path} (${file.status}; +${file.additions}/-${file.deletions}; ${file.coverage})`).join("\n");
     const manifest = fullManifest.length <= 80_000 ? fullManifest : fullManifest.slice(0, 80_000) + "\n[Overview inventory excerpt only; use the structured file manifest for the complete fetched list.]";
-    const chapters = [{ id: "overview", title: "Overview and change inventory", files: [], sourceText: `${context}\n\nFile inventory (not implementation evidence):\n${manifest}\n\nNo patches are provided for this overview. Describe scope and the reading plan; do not infer implementation behavior from filenames.` }, ...evidenceChapters.map((chapter) => ({ ...chapter, sourceText: `${context}\n\nCurrent chapter: ${chapter.title}\nOnly the following patches are evidence for this chapter. Other chapters have not been supplied.\n${chapter.sourceText}` }))];
-    return { title, url, headSha: pull.head.sha, baseSha: pull.base?.sha, totalFiles: Number.isSafeInteger(pull.changed_files) ? pull.changed_files! : null, filesComplete, files, chapters, warnings };
+    const chapters = [{ id: "overview", title: "Overview and change inventory", files: [], sourceText: `${context}\n\nFile inventory (not implementation evidence):\n${manifest}\n\nNo patches are provided for this overview. Describe scope and the reading plan; do not infer implementation behavior from filenames.` }, ...evidenceChapters.map((chapter) => {
+      const prefix = `${context}\n\nCurrent chapter: ${chapter.title}\nOnly the following patches are evidence for this chapter. Other chapters have not been supplied.\n`;
+      const offset = breaks(prefix);
+      return { ...chapter, sourceText: prefix + chapter.sourceText,
+        patchSources: chapter.patchSources?.map(file => ({ ...file, runs: file.runs.map(run => ({ ...run, start: run.start + offset })) })) };
+    })];
+    return { title, url, headSha: pull.head.sha, baseSha: pull.base?.sha, headRepository: githubRepository(pull.head.repo?.full_name),
+      totalFiles: Number.isSafeInteger(pull.changed_files) ? pull.changed_files! : null, filesComplete, files, chapters, warnings };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("Loading the PR manifest timed out. Try again.");
     throw error;

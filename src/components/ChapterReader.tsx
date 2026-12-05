@@ -48,17 +48,17 @@ function chapterMaterial(explanation: Explanation, chapter: ExplanationChapter):
 }
 
 export type ChapterReaderHandle = { snapshot: () => ReadingState; activeChapterId: () => string };
-type ReaderProps = { explanation: Explanation; children: ReactNode; artworkEnabled?: boolean; refinementContext?: ChapterRefinementContext; storyContext?: ChapterStoryContext; sharedStoryCast?: StoryCastControl; initialReading?: ReadingState; ref?: Ref<ChapterReaderHandle> };
+type ReaderProps = { explanation: Explanation; children: ReactNode; artworkEnabled?: boolean; refinementContext?: ChapterRefinementContext; storyContext?: ChapterStoryContext; sharedStoryCast?: StoryCastControl; initialReading?: ReadingState; preserveOnDiagramChange?: boolean; ref?: Ref<ChapterReaderHandle> };
 
-export function ChapterReader({ explanation, ...props }: ReaderProps) {
+export function ChapterReader({ explanation, preserveOnDiagramChange, ...props }: ReaderProps) {
   // A new result starts a new reading session, even when the result component stays mounted.
-  return <Reader key={explanationContentKey(explanation)} explanation={explanation} {...props} />;
+  return <Reader key={explanationContentKey(explanation, preserveOnDiagramChange)} explanation={explanation} {...props} />;
 }
 
 function Reader({ explanation, children, artworkEnabled = true, refinementContext, storyContext, sharedStoryCast, initialReading, ref }: ReaderProps) {
   const chapters = explanationChapters(explanation);
-  const [selectedIndex, setIndex] = useState(() => Math.max(0, chapters.findIndex((chapter) => chapter.id === initialReading?.chapterId)));
-  const index = Math.min(selectedIndex, chapters.length - 1);
+  const [selectedId, setSelectedId] = useState(initialReading?.chapterId);
+  const index = Math.max(0, chapters.findIndex((chapter) => chapter.id === selectedId));
   const [covers, setCovers] = useState<Record<string, ChapterArtwork>>(() => initialReading?.covers ?? {});
   const [images, setImages] = useState<Record<string, RenderedIllustration>>(() => initialReading?.images ?? {});
   const [stories, setStories] = useState<Record<string, SavedChapterStory>>(() => initialReading?.stories ?? {});
@@ -88,7 +88,7 @@ function Reader({ explanation, children, artworkEnabled = true, refinementContex
       setSelectedStory(undefined);
       storyContext?.onClearCitation();
     }
-    setIndex(Math.max(0, Math.min(next, chapters.length - 1)));
+    setSelectedId(chapters[Math.max(0, Math.min(next, chapters.length - 1))].id);
     heading.current?.focus();
     heading.current?.scrollIntoView({ block: "nearest" });
   }

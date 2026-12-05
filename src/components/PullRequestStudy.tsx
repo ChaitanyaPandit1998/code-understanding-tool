@@ -53,6 +53,7 @@ export function PullRequestStudy({ plan, theme, onClose, initialReading, onSave,
   const activeKey = cacheKey(index, settings);
   const savedResult = cache.get(activeKey);
   const session = useExplanationSession({ source, mode: "pull_request", ...settings }, savedResult?.explanation);
+  const chapterBusy = session.isGenerating || session.isGeneratingDiagrams;
   const completedCount = chapters.filter((_, itemIndex) =>
     itemIndex === index ? !!session.explanation : cache.has(cacheKey(itemIndex, settingsFor(itemIndex)))).length;
 
@@ -102,6 +103,16 @@ export function PullRequestStudy({ plan, theme, onClose, initialReading, onSave,
     setChapterSettings((current) => ({ ...current, [next]: nextSettings }));
     setIndex(next);
     if (next !== index) heading.current?.focus();
+  }
+
+  function toggleDiagrams(enabled: boolean) {
+    const nextSettings = { ...settings, visualPreference: enabled ? "auto" : "no" } as const;
+    const nextKey = cacheKey(index, nextSettings);
+    if (session.explanation && !cache.has(nextKey)) {
+      const reading = resultReader.current?.snapshot();
+      cache.set(nextKey, { explanation: { ...session.explanation, visuals: [], visual_note: "" }, reading });
+    }
+    selectChapter(index, nextSettings);
   }
 
   async function loadEvidence(file: PlannedFile) {
@@ -170,24 +181,30 @@ export function PullRequestStudy({ plan, theme, onClose, initialReading, onSave,
           <ChapterControls settings={settings} onChange={(next) => selectChapter(index, next)} disabled={!!loadingFile} />
         </div>
         <div className="chapter-toolbar">
-          <button type="button" disabled={session.isGenerating || !!loadingFile} onClick={() => void session.explainSource(automaticReview ? "draft-and-review" : "draft")}>{session.isReviewing ? "Reviewing chapter…" : session.isGenerating ? "Generating chapter…" : session.explanation ? "Regenerate chapter" : session.error ? "Retry chapter generation" : "Generate this chapter"}</button>
+          <button type="button" disabled={chapterBusy || !!loadingFile} onClick={() => void session.explainSource(automaticReview ? "draft-and-review" : "draft")}>{session.isReviewing ? "Reviewing chapter…" : session.isGenerating ? "Generating chapter…" : session.explanation ? "Regenerate chapter" : session.error ? "Retry chapter generation" : "Generate this chapter"}</button>
           {session.explanation && (session.explanation.quality_review_status === "unreviewed" || session.explanation.quality_review_status === "incomplete") &&
-            <button type="button" disabled={session.isGenerating || !!loadingFile} onClick={() => void session.explainSource("review")}>Review this chapter</button>}
+            <button type="button" disabled={chapterBusy || !!loadingFile} onClick={() => void session.explainSource("review")}>Review this chapter</button>}
           <label className="pr-diagram-option"><input type="checkbox" checked={settings.visualPreference !== "no"} disabled={session.isGenerating || !!loadingFile} aria-describedby={diagramNote}
-            onChange={(event) => selectChapter(index, { ...settings, visualPreference: event.target.checked ? "auto" : "no" })} />Include diagrams</label>
-          <small id={diagramNote}>Optional. Diagrams are off by default.</small>
+            onChange={(event) => toggleDiagrams(event.target.checked)} />Include diagrams</label>
+          <small id={diagramNote}>Optional. Diagrams generate separately after the text.</small>
           <label className="pr-diagram-option"><input type="checkbox" checked={automaticReview} disabled={session.isGenerating || !!loadingFile}
             onChange={(event) => updateAutomaticReview(event.target.checked)} />Review automatically</label>
-          {session.isGenerating && <button type="button" onClick={session.invalidatePendingRequests}>Cancel</button>}
+          {chapterBusy && <button type="button" onClick={session.invalidatePendingRequests}>{session.isGeneratingDiagrams ? "Cancel diagrams" : "Cancel"}</button>}
         </div>
+        {settings.visualPreference !== "no" && session.explanation && <div className="chapter-toolbar">
+          {session.isGeneratingDiagrams ? <span role="status">Generating diagrams. You can read the explanation below.</span> :
+            <button type="button" disabled={chapterBusy || !!loadingFile} onClick={() => void session.generateDiagrams()}>{session.diagramError ? "Retry diagrams" : session.explanation.visuals.length || session.explanation.visual_note ? "Regenerate diagrams" : "Generate diagrams"}</button>}
+          {session.diagramError && <span role="alert">{session.diagramError}</span>}
+        </div>}
         {session.generationPhase && session.isGenerating && <p role="status">{generationPhaseCopy[session.generationPhase].detail}</p>}
         {session.error && <p role="alert">{session.error}</p>}
         {session.explanation && <ExplanationResult key={activeKey} ref={resultReader} initialReading={savedResult?.explanation === session.explanation ? savedResult.reading : undefined}
-          allowChapterArtwork={false} materialMode="pull_request" refinementTarget={refinementTarget} explanation={session.explanation} source={source} theme={theme} lineCount={source.split("\n").length}
+          allowChapterArtwork={false} materialMode="pull_request" refinementTarget={refinementTarget} explanation={session.explanation} source={source} theme={theme} lineCount={source.split(/\r\n|\r|\n/).length}
+          patchEvidence={{ sources: chapter.patchSources, headSha: plan.headSha, headRepository: plan.headRepository }}
           storyPreferences={{ depth: settings.depth, learnerLevel: settings.learnerLevel }}
           sharedStoryCast={{ value: storyCast, onChange: setStoryCast }}
           exportContext={{ scope: `PR chapter: ${chapter.title}`, provenance: `PR: ${plan.url}\nHead: ${plan.headSha}\nBase: ${plan.baseSha}\nPreferences: ${JSON.stringify(settings)}\nPR coverage limits: ${plan.warnings.join("; ")}` }}
-          isRegenerating={session.isGenerating} isReviewing={session.isReviewing} isAskingFollowUp={session.isAskingFollowUp} copyStatus={session.copyStatus} followUpQuestion={session.followUpQuestion} selectedTextForQuestion="" followUpMessages={session.followUpMessages} followUpError={session.followUpError} textSelection={null}
+          isRegenerating={chapterBusy} isReviewing={session.isReviewing} isAskingFollowUp={session.isAskingFollowUp} copyStatus={session.copyStatus} followUpQuestion={session.followUpQuestion} selectedTextForQuestion="" followUpMessages={session.followUpMessages} followUpError={session.followUpError} textSelection={null}
           onCopy={() => void copy()} onFollowUpQuestionChange={session.setFollowUpQuestion} onAskFollowUp={session.askFollowUp} onClearSelectedTextContext={() => session.setSelectedTextForQuestion("")} onAskAboutSelectedText={() => {}} />}
         <nav className="chapter-pagination" aria-label="PR chapter navigation"><button type="button" disabled={index === 0} onClick={() => selectChapter(index - 1)}>Previous chapter</button><span>{index + 1} / {chapters.length}</span><button type="button" disabled={index === chapters.length - 1} onClick={() => selectChapter(index + 1)}>Next chapter</button></nav>
       </div>

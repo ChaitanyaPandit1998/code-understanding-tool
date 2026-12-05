@@ -3,7 +3,7 @@ import type { PullRequestPlan } from "../src/domain/pull-request-plan";
 
 const headSha = "a".repeat(40);
 const plan: PullRequestPlan = {
-  title: "Add request validation", url: "https://github.com/acme/demo/pull/7", headSha,
+  title: "Add request validation", url: "https://github.com/acme/demo/pull/7", headSha, headRepository: "contributor/demo",
   totalFiles: 2, filesComplete: true,
   files: [
     { path: "src/app.ts", status: "modified", additions: 1, deletions: 1, coverage: "included", page: 1 },
@@ -12,22 +12,24 @@ const plan: PullRequestPlan = {
   warnings: ["1 file excluded from the initial evidence budget."],
   chapters: [
     { id: "overview", title: "Overview and change inventory", files: [], sourceText: "PR overview\nInventory only\nNo implementation evidence" },
-    { id: "chapter-1", title: "Implementation: src", files: ["src/app.ts"], sourceText: "Implementation evidence\n+validate(request);\n+return success;" },
+    { id: "chapter-1", title: "Implementation: src", files: ["src/app.ts"], sourceText: "Implementation evidence\n+validate(request);\n+return success;",
+      patchSources: [{ path: "src/app.ts", basePath: "src/app.ts", runs: [{ start: 2, count: 2, head: 142 }] }] },
   ],
 };
 
-async function workspace(page: Page) {
+async function workspace(page: Page, { importPlan = plan, citationEnd = 3 } = {}) {
   const state = {
     generations: [] as Record<string, unknown>[], evidence: [] as Record<string, unknown>[], imports: 0, visualRequests: 0, stories: 0,
     covers: [] as Record<string, unknown>[], holdCover: false, releaseCover: () => {},
     holdGeneration: false, holdReview: false, reviseReview: false, holdEvidence: false, evidenceError: "",
+    diagramRequests: [] as Record<string, unknown>[], diagramFailure: false, holdDiagram: false, releaseDiagram: () => {},
     releaseGeneration: () => {}, releaseReview: () => {}, releaseEvidence: () => {},
   };
   // No GitHub or model requests leave the browser during these regression tests.
   await page.route("**/api/**", async (route) => {
     const endpoint = new URL(route.request().url()).pathname;
     if (endpoint === "/api/document-export") return route.fulfill({ json: { available: false } });
-    if (endpoint === "/api/pull-request-plan") { state.imports += 1; return route.fulfill({ json: { plan } }); }
+    if (endpoint === "/api/pull-request-plan") { state.imports += 1; return route.fulfill({ json: { plan: importPlan } }); }
     if (endpoint === "/api/explain-progress") return route.fulfill({ json: { phase: "drafting" } });
     if (endpoint === "/api/chapter-story") {
       state.stories++;
@@ -59,6 +61,15 @@ async function workspace(page: Page) {
     }
     if (endpoint === "/api/explain") {
       const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.review_mode === "diagrams") {
+        state.diagramRequests.push(body);
+        if (state.holdDiagram) await new Promise<void>((resolve) => { state.releaseDiagram = resolve; });
+        return (state.diagramFailure
+          ? route.fulfill({ status: 500, json: { error: "Diagram citation rejected." } })
+          : route.fulfill({ json: { visuals: [{
+            title: "Validation flow", kind: "control_flow", nodes: [{ id: "validate", label: "Validate", description: "Check the input.", source_ranges: [{ start_line: 2, end_line: 2 }] }], edges: [],
+          }], visual_note: "Only the imported patch is shown." } })).catch(() => {});
+      }
       state.generations.push(body);
       const number = state.generations.length;
       if (state.holdGeneration) await new Promise<void>((resolve) => { state.releaseGeneration = resolve; });
@@ -66,7 +77,7 @@ async function workspace(page: Page) {
       const revised = body.review_mode === "review" && state.reviseReview;
       await route.fulfill({ json: {
         title: `Explanation ${number}`, summary: "This chapter explains only the supplied source.",
-        concepts: [{ term: "Validation", explanation: "Checks the request.", source_ranges: [{ start_line: 2, end_line: 3 }] }],
+        concepts: [{ term: "Validation", explanation: "Checks the request.", source_ranges: [{ start_line: 2, end_line: citationEnd }] }],
         ...(body.review_mode === "review" ? body.draft as Record<string, unknown> : {}),
         walkthrough: [], assumptions: [], visuals: [], visual_note: "",
         ...(revised ? { summary: "The revised explanation stays within the supplied evidence." } : {}),
@@ -109,6 +120,57 @@ test("imports an outline without generation and navigates its boundaries", async
   await page.getByRole("button", { name: "Previous chapter", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Overview and change inventory", exact: true })).toBeVisible();
   expect(state.generations).toHaveLength(0);
+});
+
+test("shows original diff coordinates and a pinned fork link in a readable citation", async ({ page }, testInfo) => {
+  await workspace(page);
+  await page.getByRole("button", { name: "Next chapter", exact: true }).click();
+  await page.getByRole("button", { name: "Generate this chapter", exact: true }).click();
+  await page.getByRole("navigation", { name: "Explanation chapters" }).getByRole("button", { name: /Key ideas/ }).click();
+  const citation = page.getByRole("button", { name: "View source lines 2 through 3" });
+  await citation.click();
+  const panel = page.getByRole("dialog", { name: "PR chapter source" });
+  const excerpt = panel.getByRole("region", { name: "Source excerpt" });
+  await expect(panel.getByRole("link", { name: /Open on GitHub: src\/app.ts, After/ })).toHaveAttribute("href",
+    `https://github.com/contributor/demo/blob/${headSha}/src/app.ts#L142-L143`);
+  await expect(excerpt.locator("mark").first()).toContainText("142");
+  await expect(excerpt.locator("mark code").first()).toHaveCSS("white-space", "pre");
+  if (testInfo.project.name === "desktop") {
+    const initialWidth = (await panel.boundingBox())!.width;
+    await panel.getByRole("button", { name: "Widen diff" }).click();
+    await expect(panel.getByRole("button", { name: "Side panel" })).toHaveAttribute("aria-pressed", "true");
+    expect((await panel.boundingBox())!.width).toBeGreaterThan(initialWidth);
+  }
+  await panel.getByRole("button", { name: "Close source" }).click();
+  await expect(citation).toBeFocused();
+  await page.getByRole("button", { name: "Previous chapter", exact: true }).click();
+  await page.getByRole("button", { name: "Generate this chapter", exact: true }).click();
+  await page.getByRole("navigation", { name: "Explanation chapters" }).getByRole("button", { name: /Key ideas/ }).click();
+  await citation.click();
+  await expect(panel.getByText(/Original file coordinates are unavailable/)).toBeVisible();
+  await expect(panel.getByRole("link", { name: /Open on GitHub/ })).toHaveCount(0);
+});
+
+test("keeps both file references visible above a long expanded diff", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Only desktop has an expanded diff view.");
+  await page.setViewportSize({ width: 1100, height: 550 });
+  const path = "src/app.ts";
+  const lineCount = 75;
+  const chapter = { ...plan.chapters[1], sourceText: ["Patch excerpt", ...Array.from({ length: lineCount - 1 }, (_, i) => ` ${i} ${"long_identifier".repeat(16)}`)].join("\n"),
+    patchSources: [{ path, basePath: path, runs: [{ start: 2, count: lineCount - 1, base: 400, head: 420 }] }] };
+  await workspace(page, { importPlan: { ...plan, chapters: [plan.chapters[0], chapter] }, citationEnd: lineCount });
+  await page.getByRole("button", { name: "Next chapter", exact: true }).click();
+  await page.getByRole("button", { name: "Generate this chapter", exact: true }).click();
+  await page.getByRole("navigation", { name: "Explanation chapters" }).getByRole("button", { name: /Key ideas/ }).click();
+  await page.getByRole("button", { name: `View source lines 2 through ${lineCount}`, exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "PR chapter source" });
+  await panel.getByRole("button", { name: "Widen diff" }).click();
+  const refs = panel.getByRole("list");
+  await expect(refs.getByRole("listitem")).toHaveCount(2);
+  await expect(refs.getByRole("listitem").last()).toContainText("Before");
+  expect(await refs.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  const excerpt = panel.getByRole("region", { name: "Source excerpt" });
+  expect(await excerpt.evaluate(el => el.clientHeight > 120 && el.scrollHeight > el.clientHeight && el.scrollWidth > el.clientWidth)).toBe(true);
 });
 
 test("resumes a cached PR chapter variant with its story and illustration", async ({ page }) => {
@@ -227,7 +289,7 @@ test("saves, resumes and exports a pinned PR with cached variants and patch evid
   expect(state.evidence[1]).toMatchObject({ headSha, offset: 12 });
 });
 
-test("defaults to text and restores both saved variants when diagrams are opted in", async ({ page }) => {
+test("defaults to text and adds optional diagrams to the existing explanation", async ({ page }) => {
   const state = await workspace(page);
   const diagrams = page.getByRole("checkbox", { name: "Include diagrams" });
   const generate = page.getByRole("button", { name: "Generate this chapter", exact: true });
@@ -238,25 +300,56 @@ test("defaults to text and restores both saved variants when diagrams are opted 
   await generate.click();
   await expect(page.getByRole("heading", { name: "Explanation 1", exact: true })).toBeVisible();
   await diagrams.check();
-  await expect(generate).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Explanation 1", exact: true })).toBeVisible();
   expect(state.generations).toHaveLength(1);
-  await generate.click();
-  await expect(page.getByRole("heading", { name: "Explanation 2", exact: true })).toBeVisible();
-  expect(state.generations.map(request => request.visual_preference)).toEqual(["no", "auto"]);
+  expect(state.diagramRequests).toHaveLength(0);
+  await page.getByRole("button", { name: "Generate diagrams", exact: true }).click();
+  const maps = page.getByRole("navigation", { name: "Explanation chapters" }).getByRole("button", { name: /Maps and coverage/ });
+  await expect(maps).toBeVisible();
+  expect(state.generations.map(request => request.visual_preference)).toEqual(["no"]);
   await previous.click();
   await expect(diagrams).not.toBeChecked();
   await next.click();
   await expect(diagrams).toBeChecked();
-  await expect(page.getByRole("heading", { name: "Explanation 2", exact: true })).toBeVisible();
+  await expect(maps).toBeVisible();
   await page.getByRole("button", { name: "Save PR study locally", exact: true }).click();
   await expect(page.getByText("Study saved in this browser.", { exact: true })).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "Resume saved study", exact: true }).click();
   await expect(diagrams).toBeChecked();
-  await expect(page.getByRole("heading", { name: "Explanation 2", exact: true })).toBeVisible();
+  await expect(maps).toBeVisible();
   await diagrams.uncheck();
   await expect(page.getByRole("heading", { name: "Explanation 1", exact: true })).toBeVisible();
-  expect(state.generations).toHaveLength(2);
+  await expect(maps).toHaveCount(0);
+  expect(state.generations).toHaveLength(1);
+});
+
+test("keeps the explanation and citation open when diagrams fail and retries only diagrams", async ({ page }) => {
+  const state = await workspace(page);
+  state.holdDiagram = true;
+  state.diagramFailure = true;
+  await page.getByRole("button", { name: "Next chapter", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Include diagrams" }).check();
+  await page.getByRole("button", { name: "Generate this chapter", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Generating diagrams." })).toBeVisible();
+  const outline = page.getByRole("navigation", { name: "Explanation chapters" });
+  await outline.getByRole("button", { name: /Key ideas/ }).click();
+  const citation = page.getByRole("button", { name: "View source lines 2 through 3" });
+  await citation.click();
+  const panel = page.getByRole("dialog", { name: "PR chapter source" });
+  await expect(panel.getByRole("link", { name: /Open on GitHub/ })).toHaveAttribute("href", new RegExp(headSha));
+  state.releaseDiagram();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Close source" }).click();
+  await expect(page.getByRole("alert")).toContainText("The explanation and citations are still available.");
+  state.diagramFailure = false;
+  state.holdDiagram = false;
+  await page.getByRole("button", { name: "Retry diagrams", exact: true }).click();
+  await expect(outline.getByRole("button", { name: /Maps and coverage/ })).toBeVisible();
+  await expect(citation).toBeVisible();
+  expect(state.generations).toHaveLength(1);
+  expect(state.diagramRequests).toHaveLength(2);
+  expect(state.diagramRequests[0]).toEqual(state.diagramRequests[1]);
 });
 
 test("shows an unreviewed draft before optional review and keeps it on cancellation", async ({ page }) => {
@@ -347,7 +440,7 @@ test("generates only selected source and restores cached results by preferences"
   await citation.click();
   const evidence = page.getByRole("dialog", { name: "PR chapter source" });
   await expect(evidence.locator("mark code")).toHaveText(["+validate(request);", "+return success;"]);
-  await expect(evidence.getByText(/not the original file/)).toBeVisible();
+  await expect(evidence.getByRole("link", { name: /Open on GitHub: src\/app.ts/ })).toBeVisible();
   await evidence.getByRole("button", { name: "Close source" }).click();
   await expect(citation).toBeFocused();
   expect(state.generations).toHaveLength(1);

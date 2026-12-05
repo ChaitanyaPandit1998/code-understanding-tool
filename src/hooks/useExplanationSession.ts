@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { MAX_FOLLOW_UP_HISTORY_MESSAGES, type Explanation, type ExplanationDepth, type FollowUpAnswer, type FollowUpMessage, type LearnerLevel, type Mode } from "../domain/explanation-types";
+import { explanationContentKey, MAX_FOLLOW_UP_HISTORY_MESSAGES, type Explanation, type ExplanationDepth, type ExplanationDiagrams, type FollowUpAnswer, type FollowUpMessage, type LearnerLevel, type Mode } from "../domain/explanation-types";
 import { isGenerationPhase, type GenerationPhase } from "../domain/generation-progress";
 import type { ChapterSettings } from "../domain/chapter-settings";
 
@@ -25,6 +25,8 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
   const [followUpMessages, setFollowUpMessages] = useState<FollowUpMessage[]>([]);
   const [followUpError, setFollowUpError] = useState("");
   const [error, setError] = useState("");
+  const [diagramError, setDiagramError] = useState("");
+  const [isGeneratingDiagrams, setIsGeneratingDiagrams] = useState(false);
   const explanationRequestId = useRef(0);
   const followUpRequestId = useRef(0);
   const explanationRequestController = useRef<AbortController | null>(null);
@@ -51,6 +53,7 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
     cancelFollowUp();
     setIsGenerating(false);
     setIsReviewing(false);
+    setIsGeneratingDiagrams(false);
     setGenerationPhase(null);
     explanationRequestController.current?.abort();
     explanationRequestController.current = null;
@@ -66,6 +69,38 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
     setSelectedTextForQuestion("");
     setFollowUpError("");
     setError("");
+    setDiagramError("");
+  }
+
+  async function requestDiagrams(draft: Explanation, controller: AbortController) {
+    setIsGeneratingDiagrams(true);
+    setDiagramError("");
+    try {
+      const response = await fetch("/api/explain", {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+        body: JSON.stringify({ source_text: source, material_kind: "docs", explanation_depth: depth, learner_level: learnerLevel,
+          learner_question: learnerQuestion, review_mode: "diagrams", draft: { ...draft, visuals: [], visual_note: "" } }),
+      });
+      const payload = await response.json() as ExplanationDiagrams & { error?: string };
+      if (!response.ok || !Array.isArray(payload.visuals) || typeof payload.visual_note !== "string") throw new Error("No valid diagrams returned.");
+      const { visuals, visual_note } = payload;
+      if (!controller.signal.aborted) setExplanation(current => current === draft ? { ...current, visuals, visual_note } : current);
+    } catch {
+      if (!controller.signal.aborted) setDiagramError("Could not generate diagrams. The explanation and citations are still available.");
+    } finally {
+      if (!controller.signal.aborted) setIsGeneratingDiagrams(false);
+    }
+  }
+
+  async function generateDiagrams() {
+    if (!explanation || explanationRequestController.current || mode !== "pull_request") return;
+    const controller = new AbortController();
+    explanationRequestController.current = controller;
+    try {
+      await requestDiagrams(explanation, controller);
+    } finally {
+      if (explanationRequestController.current === controller) explanationRequestController.current = null;
+    }
   }
 
   async function explainSource(action?: "draft" | "review" | "draft-and-review") {
@@ -83,6 +118,7 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
     setIsReviewing(action === "review");
     setGenerationPhase(action === "review" ? "reviewing" : "preparing");
     setError("");
+    setDiagramError("");
     let polling = true;
     const pollProgress = async () => {
       while (polling && requestId === explanationRequestId.current) {
@@ -107,7 +143,7 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
       const response = await fetch("/api/explain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_text: source, material_kind: mode === "code" ? "code" : "docs", teaching_mode: "auto", visual_preference: visualPreference, explanation_depth: depth, learner_level: learnerLevel, explanation_tone: tone, explanation_focus: focus, learner_question: learnerQuestion, progress_id: progressId, review_mode: reviewMode, draft }),
+        body: JSON.stringify({ source_text: source, material_kind: mode === "code" ? "code" : "docs", teaching_mode: "auto", visual_preference: mode === "pull_request" ? "no" : visualPreference, explanation_depth: depth, learner_level: learnerLevel, explanation_tone: tone, explanation_focus: focus, learner_question: learnerQuestion, progress_id: progressId, review_mode: reviewMode, draft }),
         signal: requestController.signal,
       });
       const payload = await response.json();
@@ -115,8 +151,12 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
       return payload as Explanation;
     }
     try {
-      const payload = await (action === "review" ? submit("review", explanation!) : submit(action ? "draft" : undefined));
+      let payload = await (action === "review" ? submit("review", explanation!) : submit(action ? "draft" : undefined));
       if (requestId !== explanationRequestId.current) return;
+      if (mode === "pull_request" && action === "review" && explanation &&
+        explanationContentKey(explanation, true) === explanationContentKey(payload, true)) {
+        payload = { ...payload, visuals: explanation.visuals, visual_note: explanation.visual_note };
+      }
       setExplanation(payload);
       setCopyStatus("");
       setFollowUpMessages([]);
@@ -127,8 +167,17 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
         progressId = createProgressId();
         setIsReviewing(true);
         setGenerationPhase("reviewing");
-        const reviewed = await submit("review", payload);
-        if (requestId === explanationRequestId.current) setExplanation(reviewed);
+        payload = await submit("review", payload);
+        if (requestId !== explanationRequestId.current) return;
+        setExplanation(payload);
+      }
+      if (mode === "pull_request" && visualPreference !== "no" && action !== "review") {
+        setIsGenerating(false);
+        setIsReviewing(false);
+        setGenerationPhase(null);
+        polling = false;
+        progressController.abort();
+        await requestDiagrams(payload, requestController);
       }
     } catch (caught) {
       if (requestId !== explanationRequestId.current) return;
@@ -190,6 +239,6 @@ export function useExplanationSession({ source, mode, depth, learnerLevel, tone 
     explanation, setExplanation, isGenerating, isReviewing, generationPhase, isAskingFollowUp, copyStatus, setCopyStatus,
     followUpQuestion, setFollowUpQuestion, selectedTextForQuestion, setSelectedTextForQuestion,
     followUpMessages, followUpError, error, setError,
-    invalidatePendingRequests, resetExplanation, explainSource, askFollowUp,
+    invalidatePendingRequests, resetExplanation, explainSource, askFollowUp, generateDiagrams, diagramError, isGeneratingDiagrams,
   };
 }

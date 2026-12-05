@@ -47,6 +47,19 @@ describe("on-demand PR patch evidence", () => {
     expect(second.chapter.sourceText).toContain("\u{1F680}tail");
   });
 
+  it("maps citations after a split in the middle of a hunk", async () => {
+    const header = "@@ -0,0 +50,3000 @@\n";
+    const line = "+retained row\n";
+    const patch = header + line.repeat(3_000);
+    const first = await loadPullRequestEvidence(request, fixture(patch));
+    expect(first.nextOffset).not.toBeNull();
+    const offset = first.nextOffset!;
+    const second = await loadPullRequestEvidence({ ...request, offset }, fixture(patch));
+    const run = second.chapter.patchSources?.[0].runs[0];
+    expect(run?.head).toBe(50 + (offset - header.length) / line.length);
+    expect(second.chapter.sourceText.split("\n")[run!.start - 1]).toBe("+retained row");
+  });
+
   it.each([{ page: 0 }, { page: 6 }, { offset: -1 }, { offset: 0.5 }, { headSha: "bad" }, { baseSha: "bad" }, { filename: "" }, { url: "https://evil.example/pull/1" }])("rejects invalid requests before fetching: %j", async (invalid) => {
     const fetcher = fixture("+safe");
     await expect(loadPullRequestEvidence({ ...request, ...invalid }, fetcher)).rejects.toThrow();

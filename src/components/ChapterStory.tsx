@@ -95,15 +95,15 @@ export function ChapterStory({ context, chapter, selected, story, images, cast, 
         <StoryCastSettings {...cast} />
         <ol className="chapter-story-scenes">{story.scenes.map((scene, index) => <li key={index}>
           <h5>{scene.heading}</h5>
-          <ReadingParagraphs text={formatMathText(scene.narrative)} />
-          <div className="chapter-story-evidence">
-            <strong>What this represents</strong>
-            <ReadingParagraphs text={formatMathText(scene.meaning)} />
-            <SourceRanges ranges={scene.source_ranges} lineCount={lineCount} onSelectRange={context.onSelectRange} />
-          </div>
           <StorySceneVisual scene={scene} sceneNumber={index + 1} source={context.source} audience={context.preferences.learnerLevel}
             cast={cast.value}
-            images={images?.[index]} onRender={(purpose, image, reviewOnly) => onRender(index, purpose, image, reviewOnly)} />
+            images={images?.[index]} onRender={(purpose, image, reviewOnly) => onRender(index, purpose, image, reviewOnly)}
+            narrative={<ReadingParagraphs text={formatMathText(scene.narrative)} />}
+            evidence={<div className="chapter-story-evidence">
+              <strong>What this represents</strong>
+              <ReadingParagraphs text={formatMathText(scene.meaning)} />
+              <SourceRanges ranges={scene.source_ranges} lineCount={lineCount} onSelectRange={context.onSelectRange} />
+            </div>} />
         </li>)}</ol>
         <p><strong>Takeaway: </strong><InlineEmphasis text={formatMathText(story.takeaway)} /></p>
       </article>}
