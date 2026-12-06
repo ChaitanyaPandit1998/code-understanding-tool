@@ -1,4 +1,5 @@
 node_modules/
+.local-tools/
 dist/
 .vite/
 .env
@@ -6,3 +7,9 @@ dist/
 !.env.example
 npm-debug.log*
 *.tsbuildinfo
+test-results/
+playwright-report/
+evals/image-results/
+evals/deckcraft-results/
+evals/wordcraft-results/
+evals/vectorcraft-results/

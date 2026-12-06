@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countSourceDecisions, hasCompleteControlFlowCoverage } from "./control-flow-coverage";
+import { analyzeControlFlowCoverage, countSourceDecisions, hasCompleteControlFlowCoverage } from "./control-flow-coverage";
 
 const shippingSource = `function shippingCost(order: {
   address?: string;
@@ -17,15 +17,15 @@ const shippingSource = `function shippingCost(order: {
 const completeVisual = {
   kind: "control_flow",
   nodes: [
-    { id: "address", label: "Check address" },
+    { id: "address", label: "Check address", source_ranges: [{ start_line: 7, end_line: 7 }] },
     { id: "error", label: "Return error" },
-    { id: "total", label: "Check total" },
+    { id: "total", label: "Check total", source_ranges: [{ start_line: 8, end_line: 8 }] },
     { id: "free", label: "Use zero base" },
     { id: "standard", label: "Use standard base" },
-    { id: "express", label: "Check expedited" },
+    { id: "express", label: "Check expedited", source_ranges: [{ start_line: 9, end_line: 9 }] },
     { id: "fee", label: "Add fee" },
     { id: "keep", label: "Keep base" },
-    { id: "member", label: "Check membership" },
+    { id: "member", label: "Check membership", source_ranges: [{ start_line: 10, end_line: 10 }] },
     { id: "discount", label: "Apply discount" },
     { id: "full", label: "Keep full cost" },
     { id: "return", label: "Return cost" },
@@ -67,7 +67,7 @@ describe("control-flow diagram coverage", () => {
     const visual = {
       kind: "control_flow",
       nodes: [
-        { id: "items", label: "Check items" },
+        { id: "items", label: "Check items", source_ranges: [{ start_line: 1, end_line: 1 }] },
         { id: "empty", label: "Throw error" },
         { id: "continue", label: "Continue" },
       ],
@@ -99,8 +99,8 @@ describe("control-flow diagram coverage", () => {
       {
         kind: "control_flow",
         nodes: [
-          { id: "process", label: "Process order" }, { id: "items", label: "Check for items" },
-          { id: "empty", label: "Throw empty-order error" }, { id: "payment", label: "Check payment" },
+          { id: "process", label: "Process order" }, { id: "items", label: "Check for items", source_ranges: [{ start_line: 9, end_line: 9 }] },
+          { id: "empty", label: "Throw empty-order error" }, { id: "payment", label: "Check payment", source_ranges: [{ start_line: 10, end_line: 10 }] },
           { id: "failure", label: "Return payment failure" }, { id: "shipping", label: "Calculate shipping" },
           { id: "confirm", label: "Return confirmation" },
         ],
@@ -113,10 +113,10 @@ describe("control-flow diagram coverage", () => {
       {
         kind: "control_flow",
         nodes: [
-          { id: "approved", label: "Approved order" }, { id: "total", label: "Check total" },
+          { id: "approved", label: "Approved order" }, { id: "total", label: "Check total", source_ranges: [{ start_line: 11, end_line: 11 }] },
           { id: "zero", label: "Set shipping to 0" }, { id: "twelve", label: "Set shipping to 12" },
-          { id: "expedited", label: "Check expedited" }, { id: "add", label: "Add 20" },
-          { id: "keep-fee", label: "Keep current amount" }, { id: "member", label: "Check membership" },
+          { id: "expedited", label: "Check expedited", source_ranges: [{ start_line: 12, end_line: 12 }] }, { id: "add", label: "Add 20" },
+          { id: "keep-fee", label: "Keep current amount" }, { id: "member", label: "Check membership", source_ranges: [{ start_line: 13, end_line: 13 }] },
           { id: "discount", label: "Multiply by 0.9" }, { id: "keep-member", label: "Keep current amount" },
           { id: "return", label: "Return to overview" },
         ],
@@ -157,6 +157,61 @@ describe("control-flow diagram coverage", () => {
         : edge),
     };
     expect(hasCompleteControlFlowCoverage(shippingSource, unrelatedDecision)).toBe(false);
+  });
+
+  it("uses source ranges and all terms to match compound conditions", () => {
+    const source = "if (order.address && order.approved) return true;";
+    const visual = {
+      kind: "control_flow",
+      nodes: [
+        { id: "check", label: "Check address and approved status", source_ranges: [{ start_line: 1, end_line: 1 }] },
+        { id: "yes", label: "Continue" },
+        { id: "no", label: "Reject" },
+      ],
+      edges: [
+        { from: "check", to: "yes", label: "address and approved" },
+        { from: "check", to: "no", label: "otherwise" },
+      ],
+    };
+    expect(analyzeControlFlowCoverage(source, visual).status).toBe("matched");
+  });
+
+  it("checks that switch cases and the default path are represented", () => {
+    const source = `switch (status) {
+  case "ready": return 1;
+  case "blocked": throw new Error();
+  default: return 0;
+}`;
+    const visual = {
+      kind: "control_flow",
+      nodes: [
+        { id: "status", label: "Check status", source_ranges: [{ start_line: 1, end_line: 1 }] },
+        { id: "ready", label: "Ready" },
+        { id: "blocked", label: "Blocked" },
+        { id: "default", label: "Default outcome" },
+      ],
+      edges: [
+        { from: "status", to: "ready", label: "ready" },
+        { from: "status", to: "blocked", label: "blocked" },
+        { from: "status", to: "default", label: "default" },
+      ],
+    };
+    expect(analyzeControlFlowCoverage(source, visual).status).toBe("matched");
+    expect(analyzeControlFlowCoverage(source, { ...visual, edges: visual.edges.slice(0, 2) }).status).toBe("incomplete");
+  });
+
+  it("reports unsupported language syntax as unverifiable instead of complete", () => {
+    const pythonSource = "if not ready:\n    return False\nreturn True";
+    expect(analyzeControlFlowCoverage(pythonSource, completeVisual).status).toBe("unverifiable");
+    expect(analyzeControlFlowCoverage("while (ready) { work(); }", completeVisual).status).toBe("unverifiable");
+  });
+
+  it("reports missing source links as unverifiable", () => {
+    const visualWithoutSourceLinks = {
+      ...completeVisual,
+      nodes: completeVisual.nodes.map(({ id, label }) => ({ id, label })),
+    };
+    expect(analyzeControlFlowCoverage(shippingSource, visualWithoutSourceLinks).status).toBe("unverifiable");
   });
 
   it("rejects generic or duplicate outcomes on a decision", () => {

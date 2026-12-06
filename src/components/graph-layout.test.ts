@@ -61,6 +61,26 @@ describe("createGraphLayout", () => {
     expect(positions.get("finish")!.x).toBeGreaterThan(positions.get("exhausted")!.x);
   });
 
+  it("uses a vertical, full-width layout for compact branching diagrams", () => {
+    const graph = visual(["start", "accepted", "rejected", "finish"], [
+      { from: "start", to: "accepted", label: "accepted" },
+      { from: "start", to: "rejected", label: "rejected" },
+      { from: "accepted", to: "finish", label: "continue" },
+      { from: "rejected", to: "finish", label: "continue" },
+    ]);
+
+    const layout = createGraphLayout(graph, "light", true);
+    const positions = positionsById(layout);
+
+    expect(layout.nodes.every((node) => node.data.orientation === "vertical")).toBe(true);
+    expect(layout.edges).toHaveLength(graph.edges.length);
+    for (const edge of layout.edges) {
+      expect(positions.get(edge.target)!.y).toBeGreaterThan(positions.get(edge.source)!.y);
+    }
+    expect(positions.get("accepted")!.x).not.toBe(positions.get("rejected")!.x);
+    expect(graphNodesOverlap(layout)).toBe(false);
+  });
+
   it("reorders a reversed branch merge to remove the crossing", () => {
     const graph = visual(["start", "left", "right", "join-left", "join-right"], [
       { from: "start", to: "left", label: "left" },
