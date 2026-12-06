@@ -3,6 +3,18 @@
 Track meaningful changes, validation, limitations, and the next action here. Add a
 dated entry for future work; never record secrets or private source material.
 
+## 2026-12-07 - Prepare the standalone repository migration
+
+- Merged the app-only history from gpt-under-the-hood at source revision
+  `56ae932` while keeping the existing standalone history. The import merge
+  matches the source app tree; the CI workflow and first-run checklist now
+  use repository-root paths.
+- A clean Node.js 26.8.1 checkout passed `npm ci`, lint, the production build,
+  and 371 unit/API tests. No local configuration or article artifacts were
+  copied.
+- Next: review the migration PR and its GitHub checks. Merge with a merge
+  commit to carry over the imported history before redirecting the old folder.
+
 ## 2026-12-05 - Decouple PR diagrams and simplify illustrated Story scenes
 
 - PR chapters publish cited text before requesting optional diagrams. A failed

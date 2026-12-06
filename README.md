@@ -8,12 +8,41 @@ See the [architecture guide](docs/architecture.md) for the VectorCraft system di
 
 ## Run locally
 
-```sh
-npm install
-npm run dev
-```
+### First-run checklist
 
-The app loads a task-specific skill and sends generation requests to Codex CLI through the local Vite server. Paste code or documentation and select **Help me understand**, or load a public GitHub PR to see its chapter outline and generate explanations on demand. Private PRs are not supported. Codex CLI must be installed and signed in. The server looks for `codex` on its `PATH`, checks the packaged macOS Codex CLI location, and supports `CODEX_CLI_PATH` for other installations. One-shot requests ignore personal Codex configuration and disable shell/code execution and extension tools. Screenshot text is shown for editing and requires explicit approval before explanation; image files are temporary.
+- [ ] **Start the app.** Have Node.js 26 and npm available (CI uses Node.js 26.8.1). From the repository root, run:
+
+  ```sh
+  npm ci
+  npm run dev
+  ```
+
+- [ ] **Open the workspace.** Visit the loopback URL Vite prints, normally
+  `http://127.0.0.1:5173/`. You do not need credentials to open the app.
+- [ ] **Generate a first explanation.** Install and sign in to Codex CLI first.
+  The server checks `codex` on its `PATH` and the packaged macOS location.
+  For another installation, set `CODEX_CLI_PATH` to the executable in the
+  shell that starts Vite. Paste a small, non-sensitive snippet and click
+  **Help me understand**. To try a PR instead, load a public GitHub PR URL and
+  choose **Generate this chapter**; private PRs are not supported.
+
+### Optional integrations
+
+Start from [`.env.example`](.env.example) and put only the settings you need in
+`.env.local` in this project directory. Restart Vite after editing it. Never
+commit credentials or put secrets in variables prefixed with `VITE_`.
+
+| Feature | Setup |
+| --- | --- |
+| Story illustrations and PNG diagram export | Set `ENABLE_EXPERIMENTAL_DIAGRAM_EXPORT=1` and `VECTORCRAFT_CLI_PATH` to the absolute path of the approved, checksum-verified local VectorCraft executable. The interactive Direct diagrams do not need VectorCraft. |
+| Experimental document export | Set `ENABLE_EXPERIMENTAL_DOCUMENT_EXPORT=1` and `WORDCRAFT_CLI_PATH` to the approved local WordCraft executable. **PDF preview** and **Print / Save as PDF** use the browser and do not need WordCraft. |
+| Generated chapter covers | Set the server-only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. These are not needed for explanations or Story PNGs. |
+
+The local Vite server sends generation requests to Codex CLI with a
+task-specific skill. One-shot requests ignore personal Codex configuration and
+disable shell/code execution and extension tools. Screenshot text is shown
+for editing and requires explicit approval before explanation; image files
+are temporary.
 
 If a request reports that Codex CLI cannot reach its service, check network access for the terminal running `npm run dev`. Restricted or offline development environments may block the CLI connection even when Codex is signed in; start the local server from a terminal with network access and retry.
 
