@@ -1,6 +1,9 @@
 import type { SourceRange } from "./source-ranges";
+import type { IncompleteCodeItem } from "./incomplete-code.ts";
 
-export type Mode = "code" | "docs";
+export const MAX_FOLLOW_UP_HISTORY_MESSAGES = 20;
+
+export type Mode = "code" | "docs" | "pull_request";
 export type ExplanationDepth = "overview" | "balanced" | "detailed";
 export type LearnerLevel = "beginner" | "intermediate" | "advanced";
 
@@ -11,6 +14,9 @@ export type Explanation = {
   walkthrough: { heading: string; explanation: string; source_ranges: SourceRange[] }[];
   assumptions: { statement: string; reason: string }[];
   visual_note: string;
+  incomplete_items?: IncompleteCodeItem[];
+  quality_review_status?: "passed" | "revised" | "incomplete" | "unreviewed";
+  quality_review_note?: string;
   visuals: {
     title: string;
     kind: "control_flow" | "concept_map";
@@ -18,6 +24,14 @@ export type Explanation = {
     edges: { from: string; to: string; label: string }[];
   }[];
 };
+
+export type ExplanationDiagrams = Pick<Explanation, "visuals" | "visual_note">;
+
+export function explanationContentKey(explanation: Explanation, ignoreDiagrams = false): string {
+  // Review annotations can change without changing what the learner is reading.
+  return JSON.stringify({ ...explanation, quality_review_status: undefined, quality_review_note: undefined,
+    ...(ignoreDiagrams ? { visuals: undefined, visual_note: undefined } : {}) });
+}
 
 export type Transcription = { transcription: string; uncertainties: { text: string; reason: string }[] };
 export type FollowUpMessage =

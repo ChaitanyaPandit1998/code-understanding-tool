@@ -1,8 +1,12 @@
 import ts from "typescript";
+import type { SourceRange } from "./source-ranges";
 
-type CoverageNode = { id: string; label: string };
+type CoverageNode = { id: string; label: string; source_ranges?: SourceRange[] };
 type CoverageEdge = { from: string; to: string; label: string };
 type CoverageVisual = { kind: string; nodes: CoverageNode[]; edges: CoverageEdge[] };
+type SourceDecision = { startLine: number; endLine: number; terms: string[]; outcomes: string[] };
+export type ControlFlowCoverageStatus = "matched" | "incomplete" | "unverifiable";
+export type ControlFlowCoverage = { status: ControlFlowCoverageStatus; reason?: string };
 
 const genericBranchLabels = new Set([
   "continue",
@@ -14,15 +18,18 @@ const genericBranchLabels = new Set([
   "then continue",
 ]);
 
-/**
- * Check control-flow visuals for explicit, distinct branches matching source decisions.
- */
-export function hasCompleteControlFlowCoverage(sourceText: string, visual: CoverageVisual): boolean {
-  if (visual.kind !== "control_flow") return true;
+/** Check supported JavaScript/TypeScript decisions; never treat unsupported syntax as verified. */
+export function analyzeControlFlowCoverage(sourceText: string, visual: CoverageVisual): ControlFlowCoverage {
+  if (visual.kind !== "control_flow") return { status: "matched" };
 
-  const sourceDecisions = collectSourceDecisions(sourceText);
-  const decisionCount = countSourceDecisions(sourceText);
-  if (decisionCount === 0) return true;
+  const parsed = collectSourceDecisions(sourceText);
+  if (!parsed.supported) {
+    return { status: "unverifiable", reason: "The source uses syntax outside the coverage checker's supported subset." };
+  }
+  if (parsed.decisions.length === 0) return { status: "matched" };
+  if (parsed.decisions.some((decision) => !visual.nodes.some((node) => rangesOverlapDecision(node.source_ranges, decision)))) {
+    return { status: "unverifiable", reason: "Diagram nodes do not include source ranges that identify every decision." };
+  }
 
   const nodesById = new Map(visual.nodes.map((node) => [node.id, node]));
   const outgoing = new Map<string, CoverageEdge[]>();
@@ -32,16 +39,42 @@ export function hasCompleteControlFlowCoverage(sourceText: string, visual: Cover
   }
 
   const decisionNodes = [...outgoing.entries()].filter(([, edges]) => edges.length > 1);
-  // A diagram may include meaningful runtime outcomes that are not explicit
-  // syntax decisions (for example, a promise resolving or rejecting). Require
-  // at least one diagram branch per source decision, but allow those extra
-  // branches when every source condition can still be matched distinctly.
-  if (decisionNodes.length < decisionCount) return false;
+  if (!decisionNodes.every(([, edges]) => hasDistinctOutcomes(edges, nodesById))) {
+    return { status: "incomplete", reason: "At least one diagram branch has duplicate or unclear outcomes." };
+  }
+  if (decisionNodes.length < parsed.decisions.length) {
+    return { status: "incomplete", reason: "The diagram has fewer explicit branch points than the supported source decisions." };
+  }
 
-  if (!decisionNodes.every(([, edges]) => hasDistinctOutcomes(edges, nodesById))) return false;
-  if (sourceDecisions.length !== decisionCount) return true;
-  const decisionsWithTerms = sourceDecisions.filter((decision) => decision.length > 0);
-  return decisionsWithTerms.length === 0 || conditionsHaveMatchingDiagramNodes(decisionsWithTerms, decisionNodes, nodesById);
+  const candidates = parsed.decisions.map((decision) => decisionNodes.flatMap(([nodeId, edges], index) => {
+    if (edges.length < decision.outcomes.length) return [];
+    const node = nodesById.get(nodeId)!;
+    if (!rangesOverlapDecision(node.source_ranges, decision)) return [];
+    const text = [node.label, ...edges.map((edge) => edge.label), ...edges.map((edge) => nodesById.get(edge.to)?.label)]
+      .filter(Boolean).join(" ").toLocaleLowerCase();
+    if (decision.terms.length > 0 && !decision.terms.every((term) => containsConditionTerm(text, term))) {
+      return [];
+    }
+    if (decision.outcomes.length > 2 && !decision.outcomes.every((outcome) => outcomeIsRepresented(outcome, edges, nodesById))) {
+      return [];
+    }
+    return [index];
+  }));
+  if (candidates.some((matches) => matches.length === 0)) {
+    const hasMissingRanges = parsed.decisions.some((decision) => !visual.nodes.some((node) => rangesOverlapDecision(node.source_ranges, decision)));
+    return hasMissingRanges
+      ? { status: "unverifiable", reason: "Diagram nodes do not include source ranges that identify every decision." }
+      : { status: "incomplete", reason: "A source decision is not linked to a diagram branch with the expected outcomes." };
+  }
+
+  return hasDistinctDecisionMatches(candidates)
+    ? { status: "matched" }
+    : { status: "unverifiable", reason: "The diagram's source links do not distinguish each decision unambiguously." };
+}
+
+/** Backwards-compatible boolean helper for callers that only need a match result. */
+export function hasCompleteControlFlowCoverage(sourceText: string, visual: CoverageVisual): boolean {
+  return analyzeControlFlowCoverage(sourceText, visual).status === "matched";
 }
 
 /** Preserve generated diagrams; flag uncertain coverage instead of discarding useful visuals. */
@@ -57,10 +90,14 @@ export function annotateControlFlowCoverage(sourceText: string, explanation: unk
     nodes: controlFlow.flatMap((visual, index) => visual.nodes.map((node) => ({ ...node, id: `${index}:${node.id}` }))),
     edges: controlFlow.flatMap((visual, index) => visual.edges.map((edge) => ({ ...edge, from: `${index}:${edge.from}`, to: `${index}:${edge.to}` }))),
   };
-  if (hasCompleteControlFlowCoverage(sourceText, combined)) return explanation;
+  const coverage = analyzeControlFlowCoverage(sourceText, combined);
+  if (coverage.status === "matched") return explanation;
+  const note = coverage.status === "unverifiable"
+    ? "Automated checks could not verify every source decision. The diagram is shown; compare it with the walkthrough and linked source lines."
+    : "Automated checks found source decisions without distinct diagram paths. The diagram is shown; compare it with the walkthrough and linked source lines.";
   return {
     ...explanation,
-    visual_note: "The diagram views are shown, but automated coverage checks could not match every source decision. Use the walkthrough and source links to verify the full behavior.",
+    visual_note: [typeof explanation.visual_note === "string" ? explanation.visual_note.trim() : "", note].filter(Boolean).join(" "),
   };
 }
 
@@ -70,26 +107,43 @@ function isCoverageVisual(value: unknown): value is CoverageVisual {
 
 /** Count control-flow constructs and ternaries while ignoring optional TS markers. */
 export function countSourceDecisions(sourceText: string): number {
-  return Math.max(collectSourceDecisions(sourceText).length, countFallbackDecisions(sourceText));
+  return Math.max(collectSourceDecisions(sourceText).decisions.length, countFallbackDecisions(sourceText));
 }
 
-function collectSourceDecisions(sourceText: string): string[][] {
+function collectSourceDecisions(sourceText: string): { decisions: SourceDecision[]; supported: boolean } {
   const sourceFile = ts.createSourceFile("submitted-source.ts", sourceText, ts.ScriptTarget.Latest, true);
-  const decisions: string[][] = [];
+  const decisions: SourceDecision[] = [];
+  let supported = ((sourceFile as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length ?? 0) === 0;
   const visit = (node: ts.Node) => {
     let condition: ts.Expression | undefined;
-    if (ts.isIfStatement(node)) condition = node.expression;
-    else if (ts.isConditionalExpression(node)) condition = node.condition;
-    else if (ts.isSwitchStatement(node)) condition = node.expression;
-    else if (ts.isForStatement(node)) condition = node.condition;
-    else if (ts.isForInStatement(node) || ts.isForOfStatement(node)) condition = node.expression;
-    else if (ts.isWhileStatement(node)) condition = node.expression;
-    else if (ts.isDoStatement(node)) condition = node.expression;
-    if (condition) decisions.push(extractConditionTerms(condition.getText(sourceFile)));
+    let outcomes: string[] = [];
+    if (ts.isIfStatement(node)) {
+      condition = node.expression;
+      outcomes = ["true", "false"];
+    } else if (ts.isConditionalExpression(node)) {
+      condition = node.condition;
+      outcomes = ["true", "false"];
+    } else if (ts.isSwitchStatement(node)) {
+      condition = node.expression;
+      outcomes = node.caseBlock.clauses.map((clause) => ts.isDefaultClause(clause)
+        ? "default"
+        : clause.expression.getText(sourceFile).replace(/^['"`]|['"`]$/g, ""));
+      if (!node.caseBlock.clauses.some(ts.isDefaultClause)) outcomes.push("no matching case");
+      if (hasSwitchFallthrough(node)) supported = false;
+    } else if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+      // Loop repetition and exit behavior needs a dedicated model; avoid claiming coverage here.
+      supported = false;
+    }
+    if (condition) {
+      const start = sourceFile.getLineAndCharacterOfPosition(condition.getStart(sourceFile)).line + 1;
+      const end = sourceFile.getLineAndCharacterOfPosition(condition.getEnd()).line + 1;
+      decisions.push({ startLine: start, endLine: end, terms: extractConditionTerms(condition), outcomes });
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return decisions;
+  if (countFallbackDecisions(sourceText) > decisions.length) supported = false;
+  return { decisions, supported };
 }
 
 function hasDistinctOutcomes(edges: CoverageEdge[], nodesById: Map<string, CoverageNode>): boolean {
@@ -104,18 +158,7 @@ function hasDistinctOutcomes(edges: CoverageEdge[], nodesById: Map<string, Cover
   return labels.every(Boolean) && new Set(labels).size === labels.length;
 }
 
-function conditionsHaveMatchingDiagramNodes(
-  conditions: string[][],
-  decisions: [string, CoverageEdge[]][],
-  nodesById: Map<string, CoverageNode>,
-): boolean {
-  const candidates = conditions.map((terms) => decisions.flatMap(([nodeId, edges], index) => {
-    const text = [nodesById.get(nodeId)?.label, ...edges.map((edge) => edge.label), ...edges.map((edge) => nodesById.get(edge.to)?.label)]
-      .join(" ").toLocaleLowerCase();
-    return terms.every((term) => conditionTermMatches(text, term)) ? [index] : [];
-  }));
-  if (candidates.some((matches) => matches.length === 0)) return false;
-
+function hasDistinctDecisionMatches(candidates: number[][]): boolean {
   const match = (conditionIndex: number, used: Set<number>): boolean => {
     if (conditionIndex === candidates.length) return true;
     return candidates[conditionIndex].some((candidate) => {
@@ -129,29 +172,36 @@ function conditionsHaveMatchingDiagramNodes(
   return match(0, new Set());
 }
 
-function conditionTermMatches(text: string, term: string): boolean {
-  const numberWords: Record<string, string[]> = {
-    "0": ["zero", "no", "none"], "1": ["one"], "2": ["two"], "3": ["three"], "4": ["four"], "5": ["five"],
-    "6": ["six"], "7": ["seven"], "8": ["eight"], "9": ["nine"], "10": ["ten"],
-  };
-  const alternatives = [term, ...(numberWords[term] ?? [])];
-  return alternatives.some((alternative) =>
-    new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeRegExp(alternative)}([^\\p{L}\\p{N}_]|$)`, "u").test(text));
+function containsTerm(text: string, term: string): boolean {
+  return new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeRegExp(term)}([^\\p{L}\\p{N}_]|$)`, "u").test(text);
 }
 
-function extractConditionTerms(condition: string): string[] {
-  const identifiers = condition.match(/[A-Za-z_$][\w$]*/g) ?? [];
-  const numericValues = condition.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
-  const ignored = new Set(["true", "false", "null", "undefined", "typeof", "instanceof", "in"]);
-  // Property checks such as `!order.items.length` describe the collection
-  // (`items`), not the generic accessor (`length`).
-  const accessors = new Set(["length", "size", "keys", "values", "entries"]);
-  const terminalIdentifier = identifiers.filter((identifier) => {
-    const normalized = identifier.toLocaleLowerCase();
-    return !ignored.has(normalized) && !accessors.has(normalized);
-  }).at(-1);
-  const identifierTerms = terminalIdentifier ? normalizeConditionIdentifier(terminalIdentifier) : [];
-  return [...new Set([...identifierTerms, ...numericValues])];
+function containsConditionTerm(text: string, term: string): boolean {
+  const numericAliases: Record<string, string[]> = {
+    "0": ["zero", "no", "none", "empty"],
+    "1": ["one"],
+    "2": ["two"],
+    "3": ["three"],
+  };
+  return containsTerm(text, term) || (numericAliases[term] ?? []).some((alias) => containsTerm(text, alias));
+}
+
+function extractConditionTerms(condition: ts.Expression): string[] {
+  const terms = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node)) {
+      const parent = node.parent;
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return;
+      const accessors = new Set(["length", "size", "keys", "values", "entries"]);
+      if (accessors.has(node.text.toLocaleLowerCase())) return;
+      normalizeConditionIdentifier(node.text).forEach((term) => terms.add(term));
+    } else if (ts.isNumericLiteral(node)) {
+      terms.add(node.text.toLocaleLowerCase());
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(condition);
+  return [...terms];
 }
 
 function normalizeConditionIdentifier(identifier: string): string[] {
@@ -162,7 +212,28 @@ function normalizeConditionIdentifier(identifier: string): string[] {
     .filter(Boolean);
   const booleanPrefixes = new Set(["is", "has", "can", "should", "does", "did", "will", "was", "were"]);
   if (words.length > 1 && booleanPrefixes.has(words[0])) words.shift();
-  return words.length ? [words.join(" ")] : [];
+  return words;
+}
+
+function rangesOverlapDecision(ranges: SourceRange[] | undefined, decision: SourceDecision): boolean {
+  return ranges?.some((range) => range.start_line <= decision.endLine && range.end_line >= decision.startLine) ?? false;
+}
+
+function outcomeIsRepresented(outcome: string, edges: CoverageEdge[], nodesById: Map<string, CoverageNode>): boolean {
+  if (outcome === "default" || outcome === "no matching case") {
+    return edges.some((edge) => /default|otherwise|no match|no other case|remaining case/i.test(`${edge.label} ${nodesById.get(edge.to)?.label ?? ""}`));
+  }
+  const normalized = outcome.toLocaleLowerCase().replace(/^['"`]|['"`]$/g, "");
+  return edges.some((edge) => containsTerm(`${edge.label} ${nodesById.get(edge.to)?.label ?? ""}`.toLocaleLowerCase(), normalized));
+}
+
+function hasSwitchFallthrough(node: ts.SwitchStatement): boolean {
+  return node.caseBlock.clauses.some((clause, index) => {
+    if (ts.isDefaultClause(clause) && index === node.caseBlock.clauses.length - 1) return false;
+    if (clause.statements.length === 0) return false;
+    const last = clause.statements.at(-1);
+    return !(last && (ts.isBreakStatement(last) || ts.isReturnStatement(last) || ts.isThrowStatement(last) || ts.isContinueStatement(last)));
+  });
 }
 
 function escapeRegExp(value: string): string {

@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isValidRange, sourceOffsetsForRange, type SourceRange } from "./domain/source-ranges";
+import { isValidRange, type SourceRange } from "./domain/source-ranges";
 import type { ExplanationDepth, LearnerLevel, Mode, Transcription } from "./domain/explanation-types";
 import { isThemeMode, type ThemeMode } from "./domain/theme";
 import { useExplanationSession } from "./hooks/useExplanationSession";
 import { LearningWorkspace } from "./components/LearningWorkspace";
-import { ExplanationResult, type TextSelection } from "./components/ExplanationResult";
+import { ExplanationResult, type ExplanationResultHandle, type TextSelection } from "./components/ExplanationResult";
 import { PageDisplayControls } from "./components/PageDisplayControls";
-
-const exampleCode = `function retry<T>(operation: () => Promise<T>, attempts = 3): Promise<T> {
-  return operation().catch((error) => {
-    if (attempts <= 1) throw error;
-    return retry(operation, attempts - 1);
-  });
-}`;
+import { PullRequestStudy } from "./components/PullRequestStudy";
+import type { PullRequestPlan } from "./domain/pull-request-plan";
+import { accessSavedStudy, type ResultReadingState, type SavedStudy } from "./domain/saved-study";
+import type { StarterExample } from "./domain/starter-examples";
+import { PortableStudyTools } from "./components/PortableStudyTools";
+import { readTemporaryStudy, writeTemporaryStudy } from "./domain/temporary-study";
 
 function App() {
   const [pageZoom, setPageZoom] = useState(100);
@@ -24,10 +23,25 @@ function App() {
       return "light";
     }
   });
-  const [mode, setMode] = useState<Mode>("code");
-  const [explanationDepth, setExplanationDepth] = useState<ExplanationDepth>("balanced");
-  const [learnerLevel, setLearnerLevel] = useState<LearnerLevel>("beginner");
-  const [source, setSource] = useState("");
+  const [temporary] = useState(readTemporaryStudy);
+  const recovered = temporary.study;
+  const [keepTemporary, setKeepTemporary] = useState(temporary.enabled);
+  const [temporaryError, setTemporaryError] = useState(false);
+  const [mode, setMode] = useState<Mode>(recovered?.mode ?? "code");
+  const [explanationDepth, setExplanationDepth] = useState<ExplanationDepth>(recovered?.depth ?? "balanced");
+  const [learnerLevel, setLearnerLevel] = useState<LearnerLevel>(recovered?.level ?? "beginner");
+  const [source, setSource] = useState(recovered?.source ?? "");
+  const [pullRequestUrl, setPullRequestUrl] = useState("");
+  const [isLoadingPullRequest, setIsLoadingPullRequest] = useState(false);
+  const [prPlan, setPrPlan] = useState<PullRequestPlan | null>(null);
+  const [savedStudy, setSavedStudy] = useState<SavedStudy>();
+  const [restoredStudy, setRestoredStudy] = useState<SavedStudy | undefined>(() => recovered && ({
+    ...recovered, reading: recovered.chapterId ? { chapter: { chapterMode: true, chapterId: recovered.chapterId, images: {} } } : {},
+  }));
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const [storageBusy, setStorageBusy] = useState(true);
+  const [storageMessage, setStorageMessage] = useState("");
+  const pullRequestLoadId = useRef(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [textSelection, setTextSelection] = useState<TextSelection | null>(null);
   const [screenshotPreview, setScreenshotPreview] = useState<string | null>(null);
@@ -38,9 +52,71 @@ function App() {
   const screenshotInput = useRef<HTMLInputElement>(null);
   const sourceEditor = useRef<HTMLTextAreaElement>(null);
   const transcriptionRequestId = useRef(0);
-  const session = useExplanationSession({ source, mode, depth: explanationDepth, learnerLevel });
-  const { explanation, isGenerating, isAskingFollowUp, copyStatus, setCopyStatus, followUpQuestion, setFollowUpQuestion, selectedTextForQuestion, setSelectedTextForQuestion, followUpMessages, followUpError, error, setError, resetExplanation, explainSource, askFollowUp } = session;
+  const transcriptionRequestController = useRef<AbortController | null>(null);
+  const resultReader = useRef<ExplanationResultHandle>(null);
+  const session = useExplanationSession({ source, mode, depth: explanationDepth, learnerLevel }, recovered?.explanation);
+  const { explanation, isGenerating, generationPhase, isAskingFollowUp, copyStatus, setCopyStatus, followUpQuestion, setFollowUpQuestion, selectedTextForQuestion, setSelectedTextForQuestion, followUpMessages, followUpError, error, setError, resetExplanation, explainSource, askFollowUp } = session;
   const lineCount = useMemo(() => Math.max(source.split("\n").length, 1), [source]);
+
+  useEffect(() => {
+    const saveCheckpoint = () => writeTemporaryStudy(keepTemporary, mode !== "pull_request" && source.trim() && explanation
+      ? { version: 1, mode, source, depth: explanationDepth, level: learnerLevel, explanation,
+        chapterId: resultReader.current?.activeChapterId() }
+      : undefined);
+    setTemporaryError(!saveCheckpoint());
+    window.addEventListener("pagehide", saveCheckpoint);
+    return () => window.removeEventListener("pagehide", saveCheckpoint);
+  }, [keepTemporary, mode, source, explanationDepth, learnerLevel, explanation]);
+
+  useEffect(() => {
+    let active = true;
+    void accessSavedStudy({ type: "read" }).then((study) => {
+      if (active) setSavedStudy(study);
+    }).catch(() => {
+      if (active) setStorageMessage("Local study storage is unavailable.");
+    }).finally(() => {
+      if (active) setStorageBusy(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function saveStudy(study: SavedStudy) {
+    if (storageBusy) return;
+    if (savedStudy && !window.confirm("Replace the saved study on this browser?")) return;
+    setStorageBusy(true);
+    try {
+      await accessSavedStudy({ type: "save", study });
+      setSavedStudy(study); setStorageMessage("Study saved in this browser.");
+    } catch { setStorageMessage("Could not save this study. Browser storage may be unavailable or full."); }
+    finally { setStorageBusy(false); }
+  }
+
+  function saveSourceStudy(reading: ResultReadingState) {
+    if (explanation && mode !== "pull_request") void saveStudy({ version: 1, source, mode, depth: explanationDepth, level: learnerLevel, explanation, reading });
+  }
+
+  function resumeStudy(study: SavedStudy) {
+    if ((source.trim() || prPlan || isLoadingPullRequest || isTranscribing) && !window.confirm("Replace the current workspace with the saved study?")) return;
+    clearInput();
+    setMode(study.mode);
+    if (study.mode === "pull_request") {
+      setPullRequestUrl(study.plan.url); setPrPlan(study.plan);
+    } else {
+      setSource(study.source); setExplanationDepth(study.depth); setLearnerLevel(study.level);
+      session.setExplanation(study.explanation);
+    }
+    setRestoredStudy(study); setRestoreRevision((revision) => revision + 1); setStorageMessage("Saved study restored.");
+  }
+
+  async function deleteStudy() {
+    if (storageBusy) return;
+    setStorageBusy(true);
+    try {
+      await accessSavedStudy({ type: "delete" });
+      setSavedStudy(undefined); setStorageMessage("Saved study deleted from this browser.");
+    } catch { setStorageMessage("Could not delete the saved study."); }
+    finally { setStorageBusy(false); }
+  }
 
   useEffect(() => {
     document.documentElement.dataset.theme = pageTheme;
@@ -54,6 +130,11 @@ function App() {
   useEffect(() => () => {
     if (screenshotPreview) URL.revokeObjectURL(screenshotPreview);
   }, [screenshotPreview]);
+
+  useEffect(() => () => {
+    transcriptionRequestId.current += 1;
+    transcriptionRequestController.current?.abort();
+  }, []);
 
   useEffect(() => {
     function updateTextSelection() {
@@ -88,6 +169,9 @@ function App() {
 
   function updateMode(nextMode: Mode) {
     if (nextMode === mode) return;
+    pullRequestLoadId.current += 1;
+    setIsLoadingPullRequest(false);
+    setPrPlan(null);
     resetExplanation();
     setMode(nextMode);
   }
@@ -110,20 +194,15 @@ function App() {
   }
 
   function updateSource(value: string) {
+    pullRequestLoadId.current += 1;
+    setIsLoadingPullRequest(false);
+    setPrPlan(null);
     transcriptionRequestId.current += 1;
+    transcriptionRequestController.current?.abort();
+    transcriptionRequestController.current = null;
     setIsTranscribing(false);
     resetExplanation();
     setSource(value);
-  }
-
-  function jumpToSource(range: SourceRange) {
-    const editor = sourceEditor.current;
-    if (!editor) return;
-    const offsets = sourceOffsetsForRange(source, range);
-    if (!offsets) return;
-    editor.focus();
-    editor.setSelectionRange(offsets.start, offsets.end);
-    editor.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   async function copyExplanation() {
@@ -134,6 +213,7 @@ function App() {
       explanation.summary,
       explanation.concepts.length ? `## Key ideas\n${explanation.concepts.map((concept) => `### ${concept.term}\n${concept.explanation}${formatRanges(concept.source_ranges) ? `\n_Source: ${formatRanges(concept.source_ranges)}_` : ""}`).join("\n\n")}` : "",
       explanation.walkthrough.length ? `## Walkthrough\n${explanation.walkthrough.map((step, index) => `### ${index + 1}. ${step.heading}\n${step.explanation}${formatRanges(step.source_ranges) ? `\n_Source: ${formatRanges(step.source_ranges)}_` : ""}`).join("\n\n")}` : "",
+      explanation.incomplete_items?.length ? `## Incomplete code detected\n${explanation.incomplete_items.map((item) => `- **${item.title}:** ${item.explanation}${formatRanges(item.source_ranges) ? ` (${formatRanges(item.source_ranges)})` : ""}`).join("\n")}` : "",
       ...explanation.visuals.map((visual) => `## ${visual.title}\n${visual.nodes.map((node) => `- **${node.label}:** ${node.description}${formatRanges(node.source_ranges) ? ` (${formatRanges(node.source_ranges)})` : ""}`).join("\n")}${visual.edges.length ? `\n\nConnections:\n${visual.edges.map((edge) => `- ${edge.from} → ${edge.to}${edge.label ? ` (${edge.label})` : ""}`).join("\n")}` : ""}`),
       explanation.assumptions.length ? `## What the input doesn’t tell us\n${explanation.assumptions.map((item) => `- **${item.statement}** ${item.reason}`).join("\n")}` : "",
       followUpMessages.length ? `## Follow-up\n${followUpMessages.map((message) => message.role === "learner" ? `**Question:** ${message.text}${message.selected_text ? `\n> ${message.selected_text.replaceAll("\n", "\n> ")}` : ""}` : `**Answer:** ${message.text}${formatRanges(message.source_ranges) ? `\n_Source: ${formatRanges(message.source_ranges)}_` : ""}`).join("\n\n")}` : "",
@@ -148,10 +228,11 @@ function App() {
     }
   }
 
-  function loadExample() {
+  function loadExample(example: StarterExample) {
     clearInput();
-    setMode("code");
-    updateSource(exampleCode);
+    setMode(example.mode);
+    if (example.mode === "pull_request") setPullRequestUrl(example.input);
+    else setSource(example.input);
   }
 
   function clearInput() {
@@ -161,21 +242,52 @@ function App() {
     setTranscription(null);
     setNeedsApproval(false);
     setApproved(false);
+    setPullRequestUrl("");
     if (screenshotInput.current) screenshotInput.current.value = "";
   }
 
+  async function loadPullRequest() {
+    const requestId = ++pullRequestLoadId.current;
+    setError("");
+    setIsLoadingPullRequest(true);
+    try {
+      const response = await fetch("/api/pull-request-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: pullRequestUrl }),
+      });
+      const payload = await response.json() as { plan?: PullRequestPlan; error?: string };
+      if (requestId !== pullRequestLoadId.current) return;
+      if (!response.ok || !payload.plan?.chapters.length) throw new Error(payload.error || "Could not load this pull request.");
+      resetExplanation();
+      setMode("pull_request");
+      setSource("");
+      setPrPlan(payload.plan);
+    } catch (caught) {
+      if (requestId === pullRequestLoadId.current) setError(caught instanceof Error ? caught.message : "Unable to load this pull request.");
+    } finally {
+      if (requestId === pullRequestLoadId.current) setIsLoadingPullRequest(false);
+    }
+  }
+
   async function transcribeScreenshot(file: File) {
+    transcriptionRequestController.current?.abort();
+    transcriptionRequestController.current = null;
+    const requestId = ++transcriptionRequestId.current;
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setIsTranscribing(false);
       setError("Choose a PNG, JPEG, or WebP screenshot.");
       return;
     }
     if (file.size > 8 * 1024 * 1024) {
+      setIsTranscribing(false);
       setError("Screenshots must be smaller than 8 MB.");
       return;
     }
 
     resetExplanation();
-    const requestId = ++transcriptionRequestId.current;
+    const requestController = new AbortController();
+    transcriptionRequestController.current = requestController;
     setSource("");
     setScreenshotFile(file);
     setScreenshotPreview(URL.createObjectURL(file));
@@ -188,6 +300,7 @@ function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ image_data: await fileToBase64(file), mime_type: file.type }),
+        signal: requestController.signal,
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Could not read text from this screenshot.");
@@ -199,6 +312,7 @@ function App() {
       if (requestId !== transcriptionRequestId.current) return;
       setError(caught instanceof Error ? caught.message : "Unable to read text from this screenshot.");
     } finally {
+      if (transcriptionRequestController.current === requestController) transcriptionRequestController.current = null;
       if (requestId === transcriptionRequestId.current) setIsTranscribing(false);
     }
   }
@@ -223,7 +337,19 @@ function App() {
             <p>Bring a piece of code or documentation. Get an explanation that helps you build a mental model, not just skim the surface.</p>
           </section>
 
-          <LearningWorkspace
+          <PortableStudyTools study={savedStudy} disabled={storageBusy} onImport={saveStudy} />
+          {(savedStudy || storageMessage) && <section className="saved-study-tools" aria-label="Local saved study">
+            {savedStudy && <div className="chapter-toolbar">
+              <span><strong>Saved on this browser:</strong> {savedStudy.mode === "pull_request" ? savedStudy.plan.title : savedStudy.explanation.title}</span>
+              <button type="button" disabled={storageBusy} onClick={() => resumeStudy(savedStudy)}>Resume saved study</button>
+              <button type="button" disabled={storageBusy} onClick={() => void deleteStudy()}>Delete saved study</button>
+            </div>}
+            {storageMessage && <p role="status">{storageMessage}</p>}
+          </section>}
+
+          {prPlan ? <PullRequestStudy key={restoreRevision} plan={prPlan} theme={pageTheme} onClose={() => setPrPlan(null)}
+            initialReading={restoredStudy?.mode === "pull_request" && restoredStudy.plan === prPlan ? restoredStudy.reading : undefined}
+            saving={storageBusy} onSave={(reading) => void saveStudy({ version: 1, mode: "pull_request", plan: prPlan, reading })} /> : <LearningWorkspace
             mode={mode}
             source={source}
             lineCount={lineCount}
@@ -231,14 +357,22 @@ function App() {
             screenshotInput={screenshotInput}
             isTranscribing={isTranscribing}
             isGenerating={isGenerating}
+            generationPhase={generationPhase}
             screenshotPreview={screenshotPreview}
             transcription={transcription}
             needsApproval={needsApproval}
             approved={approved}
+            pullRequestUrl={pullRequestUrl}
+            isLoadingPullRequest={isLoadingPullRequest}
             explanationDepth={explanationDepth}
             learnerLevel={learnerLevel}
+            keepTemporary={keepTemporary}
+            temporaryError={temporaryError}
+            onKeepTemporaryChange={setKeepTemporary}
             error={error}
             onModeChange={updateMode}
+            onPullRequestUrlChange={setPullRequestUrl}
+            onLoadPullRequest={loadPullRequest}
             onSourceChange={updateSource}
             onExample={loadExample}
             onClear={clearInput}
@@ -247,15 +381,24 @@ function App() {
             onDepthChange={setExplanationDepth}
             onLearnerLevelChange={setLearnerLevel}
             onExplain={() => void explainSource()}
-            onRetry={() => screenshotFile && needsApproval && !transcription ? void transcribeScreenshot(screenshotFile) : void explainSource()}
-          />
+            onCancelExplanation={session.invalidatePendingRequests}
+            onRetry={() => mode === "pull_request" ? void loadPullRequest() : screenshotFile && needsApproval && !transcription ? void transcribeScreenshot(screenshotFile) : void explainSource()}
+          />}
 
-          {explanation && <ExplanationResult
+          {!prPlan && explanation && <ExplanationResult
+            key={restoreRevision}
+            ref={resultReader}
+            initialReading={restoredStudy && restoredStudy.mode !== "pull_request" && restoredStudy.explanation === explanation && restoredStudy.source === source ? restoredStudy.reading : undefined}
+            onSaveStudy={mode === "pull_request" ? undefined : saveSourceStudy}
+            savingStudy={storageBusy || isGenerating}
+            materialMode={mode}
+            storyPreferences={{ depth: explanationDepth, learnerLevel }}
             explanation={explanation}
             source={source}
             theme={pageTheme}
             lineCount={lineCount}
             isAskingFollowUp={isAskingFollowUp}
+            isRegenerating={isGenerating}
             copyStatus={copyStatus}
             followUpQuestion={followUpQuestion}
             selectedTextForQuestion={selectedTextForQuestion}
@@ -263,7 +406,6 @@ function App() {
             followUpError={followUpError}
             textSelection={textSelection}
             onCopy={() => void copyExplanation()}
-            onSelectRange={jumpToSource}
             onFollowUpQuestionChange={setFollowUpQuestion}
             onAskFollowUp={askFollowUp}
             onClearSelectedTextContext={clearSelectedTextContext}
